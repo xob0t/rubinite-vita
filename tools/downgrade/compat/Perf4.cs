@@ -21,7 +21,7 @@ using UnityEngine.SceneManagement;
 //   -rub-ui-split on|off     Each UGUI graphic dirty on more than -rub-ui-split-share percent (30) of the frames of a 3 s window (an animated HP bar,
 //                            icon or counter) gets a Canvas of its own (a nested canvas, its sorting inherited, and a
 //                            GraphicRaycaster when its root canvas has one), so its rebuilds no longer rebuild its
-//                            root canvas's whole batch. One more draw call each. At most 24, never a root canvas, a
+//                            root canvas's whole batch. One more draw call each. At most 24 alive at a time, never a root canvas, a
 //                            graphic with a Canvas already, or one under a layout group. Logs RUB_PERF4 ui split lines.
 //   -rub-physics-prune on|off   The layer collision matrix cut to the layer pairs whose contacts anything uses: a pair
 //                            stays when one side has a solid (non-trigger) collider on a dynamic body (or a kinematic one
@@ -514,6 +514,7 @@ namespace RubCompat
         static bool ok;
         static int frames, graphicsSum, layoutsSum, windowFrames, splits;
         static float nextSplit = float.MaxValue;
+        static readonly List<Canvas> split = new List<Canvas>();
 
         sealed class Seen
         {
@@ -645,12 +646,15 @@ namespace RubCompat
             int window = windowFrames;
             windowFrames = 0;
             StringBuilder line = null;
+            // the cap counts live splits only: a destroyed canvas (a title logo, a scene's UI) frees its place
+            for (int i = split.Count - 1; i >= 0; i--)
+                if (split[i] == null) split.RemoveAt(i);
             foreach (KeyValuePair<int, Seen> p in seen)
             {
                 Seen e = p.Value;
                 int w = e.window;
                 e.window = 0;
-                if (window < 30 || e.layout || e.element == null || w <= window * Perf4.uiShare || splits >= 24) continue;
+                if (window < 30 || e.layout || e.element == null || w <= window * Perf4.uiShare || split.Count >= 24) continue;
                 var g = e.element as UnityEngine.UI.Graphic;
                 if (g == null || g.GetComponent<Canvas>() != null || g.canvas == null) continue;
                 Transform parent = g.transform.parent;
@@ -661,10 +665,11 @@ namespace RubCompat
                 nested.overrideSorting = false;
                 if (root != null && root.GetComponent<UnityEngine.UI.GraphicRaycaster>() != null) g.gameObject.AddComponent<UnityEngine.UI.GraphicRaycaster>();
                 splits++;
+                split.Add(nested);
                 if (line == null) line = new StringBuilder("RUB_PERF4 ui split:");
                 line.Append(' ').Append(Name(g)).Append('=').Append((100 * w / window).ToString(Inv)).Append('%');
             }
-            if (line != null) Debug.Log(line.Append(" (").Append(splits).Append(" in all)").ToString());
+            if (line != null) Debug.Log(line.Append(" (").Append(split.Count).Append(" live, ").Append(splits).Append(" in all)").ToString());
         }
     }
 }
