@@ -1,7 +1,7 @@
 """Build the PS Vita player from the translated project without Unity, in one go.
 
     uv run tools/builder/make.py [--out dir] [--vpk] [--serial]
-    uv run tools/builder/make.py --code-only --assemblies dir --compat RubCompat.dll [--out dir] [--vpk]
+    uv run tools/builder/make.py --code-only [--assemblies dir --compat RubCompat.dll] [--out dir] [--vpk]
 
 Lays out the build folder (package.py), writes the serialized data and streams (build.py), builds
 the game code module (il2cpp.py), does what the pipeline does to the editor's build (sorts
@@ -279,14 +279,14 @@ def main():
     parser.add_argument('--vpk', action='store_true', help='also package it as a VPK beside the folder')
     parser.add_argument('--serial', action='store_true', help='the code module after the data, not beside it')
     parser.add_argument('--code-only', action='store_true', help="a new code module over the folder's data")
-    parser.add_argument('--assemblies', type=Path, help="--code-only: the code stage's rewritten assemblies")
-    parser.add_argument('--compat', type=Path, help='--code-only: RubCompat.dll')
+    parser.add_argument('--assemblies', type=Path, help="--code-only: the rewritten assemblies (the code stage's)")
+    parser.add_argument('--compat', type=Path, help="--code-only: RubCompat.dll (the code stage's)")
     parser.add_argument('--data-commit', help='--code-only: the data commit of a folder built before the records')
     args = parser.parse_args()
     if args.code_only:
-        if not (args.assemblies and args.compat):
-            parser.error('--code-only takes --assemblies and --compat')
-        code_only(args.out, args.assemblies, args.compat, args.data_commit)
+        pipeline = downgrade_pipeline()  # by default the code stage's outputs
+        assemblies = args.assemblies or pipeline.rewritten_folder(paths.TARGET, 'vita')
+        code_only(args.out, assemblies, args.compat or pipeline.compat_path('vita'), args.data_commit)
     else:
         make(args.out, args.serial)
     if args.vpk:
