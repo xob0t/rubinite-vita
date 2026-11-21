@@ -15,6 +15,7 @@ object (absolute _NID_ symbols) gets the same treatment, its other names made un
 """
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -25,7 +26,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from common import TARGET, WORK, editor_data, setting  # noqa: E402
 
-OUT = WORK / 'native' / 'clock'
+# The junctions resolved (a worktree's or a build snapshot's work/ is the main checkout's), and the sources compiled
+# from copies in OUT/src: the module holds its own path and psp2snc's names of file-local symbols hash the source's,
+# so every checkout makes the same bytes (infra3).
+OUT = Path(os.path.realpath(WORK)) / 'native' / 'clock'
 # The SDK setup.py installs (SCE_PSP2_SDK_DIR, read from the registry when this shell lacks it).
 SDK = Path(setting('SCE_PSP2_SDK_DIR') or r'C:\vitasdk\PSVITA\sdk')
 BIN = SDK / 'host_tools' / 'build' / 'bin'
@@ -129,7 +133,8 @@ def main():
     # The modules are rebuilt when a source, this script, the SDK or the editor's stub changes.
     digest = hashlib.sha256()
     for path in [*SOURCES, Path(__file__), BIN / 'psp2snc.exe', modules / 'Il2CppAssemblies_stub_weak.a']:
-        digest.update(f'{path} {path.stat().st_size} '.encode() + hashlib.sha256(path.read_bytes()).digest())
+        name = path.name if path.parent == HERE else path  # the checkout's own files by name: any checkout's do
+        digest.update(f'{name} {path.stat().st_size} '.encode() + hashlib.sha256(path.read_bytes()).digest())
     stamp = OUT / 'build.stamp'
     outputs = [OUT / 'RubClock.suprx', OUT / 'RubClock.suprx.b.suprx']
     if stamp.exists() and stamp.read_text() == digest.hexdigest() and all(p.exists() for p in outputs):
@@ -138,8 +143,12 @@ def main():
     stamp.unlink(missing_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     library = stub_library(OUT)
-    run(BIN / 'psp2snc.exe', '-O2', '-Xmserrors', '-c', HERE / 'clock.c', '-o', OUT / 'clock.o')
-    run(BIN / 'psp2snc.exe', '-O2', '-Xmserrors', '-c', HERE / 'threads.c', '-o', OUT / 'threads.o')
+    src = OUT / 'src'
+    src.mkdir(exist_ok=True)
+    for source in SOURCES:
+        shutil.copyfile(source, src / source.name)
+    run(BIN / 'psp2snc.exe', '-O2', '-Xmserrors', '-c', src / 'clock.c', '-o', OUT / 'clock.o')
+    run(BIN / 'psp2snc.exe', '-O2', '-Xmserrors', '-c', src / 'threads.c', '-o', OUT / 'threads.o')
     stubs = OUT / 'stubs'
     shutil.rmtree(stubs, ignore_errors=True)
     stubs.mkdir()
