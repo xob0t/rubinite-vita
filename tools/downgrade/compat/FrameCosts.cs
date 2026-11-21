@@ -33,7 +33,8 @@ using UnityEngine.SceneManagement;
 // frame); auto follows the frame: the step is the frame time's moving average (1/8 of each new frame), between 0.016 s
 // and 1/30 s, so a slow fight runs about one step a frame and the game's time still keeps pace. The game counts a few
 // windows in steps (the perfect dodge's 4+4, aiming's exit), which then last up to twice as long in real time.
-//   -rub-fixed-step game|60|<hz>|auto
+//   -rub-fixed-step game|60|<hz>|auto   (auto on the PS Vita; there, unless -rub-max-step is given, Time.maximumDeltaTime
+//                                        is 0.1 s with auto: a 100 ms hitch catches up 3 steps at most, not 20)
 //
 // Sprite culling (memperf): CullSpriteRenddereByCamera (258 on in BeastLevel, 2-48 in the other fights) turns its sprite
 // on or off by the main camera's view in an Update of its own, every frame. Unity culls renderers outside each
@@ -103,11 +104,14 @@ namespace RubCompat
             animatorCull = RubFlags.Value(args, "-rub-animator-cull", "off", "off") == "on";
             skipIdleUniTask = RubFlags.Value(args, "-rub-unitask-idle", "skip", "run") == "skip";
             bool gcScene = RubFlags.Value(args, "-rub-gc-scene", "on", "off") == "on";
-            string step = RubFlags.Value(args, "-rub-fixed-step");
+            // perf4: auto on the PS Vita (console, bot fighting, perf4-30fps-v6: Physics2DFixedUpdate 16.7 -> 6.7 ms in
+            // PlagueRoot, -2 to -2.5 ms in EyesTree, Nestling, Ghost, Beast; Unity's clock stays real time), the game's step elsewhere
+            string step = RubFlags.Value(args, "-rub-fixed-step", "auto", "game");
             float hz;
             if (step == "auto") autoStep = true;
             else if (step != null && step != "game" && float.TryParse(step, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hz) && hz >= 10f && hz <= 120f)
                 fixedStep = 1f / hz;
+            if (autoStep && RubFlags.Vita && RubFlags.Value(args, "-rub-max-step") == null) Time.maximumDeltaTime = 0.1f;
             float bench = System.Array.IndexOf(args, "-rub-bench") < 0 ? -1 : RubFlags.Number(args, "-rub-bench", 20f);
             SceneManager.sceneLoaded += (scene, mode) =>
             {
