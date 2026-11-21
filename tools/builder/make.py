@@ -87,7 +87,7 @@ def make(out, serial=False):
         with progress.step('Recording the build'):
             record = {
                 'data': {**data_part(pipeline, files), 'seconds': round(written - start)},
-                'code': code_part(pipeline, out, times),
+                'code': {**code_part(pipeline, out, times), 'seconds': round(code.seconds), 'runs': code.runs},
             }
             stages.write_record(out, record)
     if times['reused']:
@@ -105,13 +105,14 @@ class CodeModule:
 
     def __init__(self, out, data_files, swap=None):
         self.out, self.data_files, self.swap = out, data_files, swap
-        self.thread, self.error, self.times, self.seconds = None, None, None, 0
+        self.thread, self.error, self.times, self.seconds, self.runs = None, None, None, 0, 0
 
     def run(self):
         start = time.time()
         with progress.step('Code module'):
             self.times = il2cpp.build(self.out, data_files=self.data_files, swap=self.swap)
         self.seconds += time.time() - start
+        self.runs += 1
 
     def start(self):
         def body():
