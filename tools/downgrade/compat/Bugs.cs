@@ -79,9 +79,11 @@ namespace RubCompat
             on = RubFlags.Value(args, "-rub-root-motion", "on", "on") == "on";
             file = RubFlags.Value(args, "-rub-root-motion-file");
             logOver = RubFlags.Number(args, "-rub-rm-log", -1f);
-            physicsFix = RubFlags.Value(args, "-rub-rm-physics", "on", "on") == "on";
+            realUnits = RubFlags.Value(args, "-rub-rm-units", "real", "real") == "real";
+            // timing: with real units the rescale has nothing to undo (and would cut a right velocity to 2 %)
+            physicsFix = RubFlags.Value(args, "-rub-rm-physics", realUnits ? "off" : "on", realUnits ? "off" : "on") == "on";
             avatarMode = RubFlags.Value(args, "-rub-rm-avatar");
-            Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + " physics-step rescale " + (physicsFix ? "on" : "off") + (file != null ? " (table from " + file + ")" : "") + (logOver >= 0f ? " log over " + logOver : ""));
+            Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + " units " + (realUnits ? "real" : "game") + " physics-step rescale " + (physicsFix ? "on" : "off") + (file != null ? " (table from " + file + ")" : "") + (logOver >= 0f ? " log over " + logOver : ""));
             RootMotionWatch.Install(args);
         }
 
@@ -267,6 +269,25 @@ namespace RubCompat
             return track.velocity;
         }
 
+        // timing (2026-11-22): the emulated velocity's units. Actor.OnRebindAnimatorVelocity multiplies Animator.velocity by
+        // 1 / Time.timeScale (999.99994 at 0): the game expects a velocity that shrinks with the time scale, per real second,
+        // and turns it back into the clip's speed in game time, which the physics (fixedDeltaTime 0.016 x timeScale, from
+        // TimeScaleManager) moves the body by. Compute gives the clip's speed in game time already (delta / Time.deltaTime),
+        // so Actor's factor made it 50 times the clip's speed in a hit's 0.02 slow motion, and the bodies kept it:
+        //   - Actor.velocity is only written while actor.enable, and BasicEnemyCore.Update runs the tree (Attack01's Enter:
+        //     enable = true) and then RigidbodyTopdown.Process (body velocity = ... + actor.velocity) before LateUpdate's
+        //     OnRebindAnimatorVelocity: an attack's first frame moves the body by the velocity of the actor's last enabled
+        //     frame, x 50 when that was in a slow motion (autoplay (2) 01:33: bosses at 1300-11000 u/s on the first frame of
+        //     Attack01 at timeScale 1; the player at a Dash's start, after an Attack);
+        //   - a slow motion that ends between the velocity's write and the physics step (bugs (4)'s throws).
+        // bugs (4)'s physics-step rescale (RootMotionPhysics) undid the second case only, and made the first worse: it took the
+        // time scale of Actor's last call, not of the velocity Actor kept. With "real" (the default) the velocity is the clip's
+        // per real second (x Time.timeScale, the scale Actor divides by in the same frame), so Actor's result is always the
+        // clip's speed in game time, whatever frame it is used in; the rescale is then off (-rub-rm-physics on to force it).
+        // UnscaledTime Animators advance by real time already: left as they are.
+        //   -rub-rm-units real|game   real (default) | game: bugs (4)'s, with -rub-rm-physics on by default
+        static bool realUnits = true;
+
         // Animator.velocity as the game reads it (rewriter/Bugs.cs routes every read here).
         public static Vector3 Velocity(Animator animator)
         {
@@ -289,7 +310,9 @@ namespace RubCompat
                 }
                 return animator.velocity;
             }
-            return Compute(animator);
+            Vector3 v = Compute(animator);
+            if (realUnits && animator.updateMode != AnimatorUpdateMode.UnscaledTime) v *= Time.timeScale;
+            return v;
         }
 
         // Lead 2 of the orchestrator (bugs (4) evaluation, flag-gated): -rub-rm-avatar "" | name. Each Animator that
@@ -341,7 +364,7 @@ namespace RubCompat
         // Only ever down (the slow motion ended): when it begins, the first step's velocity is the clip's at timeScale 1
         // and Unity's fixed-step loop still has up to 0.016 s of the old step to catch up in 0.0003 s steps; x 50 there
         // moved Ghost 25 units in a frame (Vita3K, ghost-on.log f3140). The game's own one-step lag there is harmless.
-        //   -rub-rm-physics on|off   (default on)
+        //   -rub-rm-physics on|off   (default off with -rub-rm-units real, the default; on with game)
         static bool physicsFix = true;
         static readonly Dictionary<int, float> actorScale = new Dictionary<int, float>();
 
@@ -1362,6 +1385,7 @@ namespace RubCompat
             TimelineRoot.Configure(args);
             BugsWatch.Install(args);
             RippleGrab.Install(args);
+            RootMotionTest.Install(args);  // timing: -rub-rm-native-test (RootMotionTest.cs)
             pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");
             hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");
