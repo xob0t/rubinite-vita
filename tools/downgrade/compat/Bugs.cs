@@ -80,6 +80,7 @@ namespace RubCompat
             file = RubFlags.Value(args, "-rub-root-motion-file");
             logOver = RubFlags.Number(args, "-rub-rm-log", -1f);
             physicsFix = RubFlags.Value(args, "-rub-rm-physics", "on", "on") == "on";
+            avatarMode = RubFlags.Value(args, "-rub-rm-avatar");
             Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + " physics-step rescale " + (physicsFix ? "on" : "off") + (file != null ? " (table from " + file + ")" : "") + (logOver >= 0f ? " log over " + logOver : ""));
             RootMotionWatch.Install(args);
         }
@@ -270,8 +271,56 @@ namespace RubCompat
         public static Vector3 Velocity(Animator animator)
         {
             if (animator == null) return Vector3.zero;
-            if (!on || animator.hasRootMotion) return animator.velocity;
+            if (!on || animator.hasRootMotion)
+            {
+                if (avatarMode != null && on && compared < 600 && Time.frameCount % 3 == 0)
+                {
+                    // the native velocity beside this file's emulation of it, for the same frame
+                    Vector3 native = animator.velocity, ours = Compute(animator);
+                    if (native.sqrMagnitude > 0.01f || ours.sqrMagnitude > 0.01f)
+                    {
+                        compared++;
+                        infos.Clear();
+                        animator.GetCurrentAnimatorClipInfo(0, infos);
+                        Debug.Log("RUB_RMAVATAR cmp f" + Time.frameCount + " " + RubPath(animator.transform) + " native=" + native.ToString("F2") + " ours=" + ours.ToString("F2") +
+                                  " clip=" + (infos.Count > 0 && infos[0].clip != null ? infos[0].clip.name : "-") + " nt=" + animator.GetCurrentAnimatorStateInfo(0).normalizedTime.ToString("F2") +
+                                  " ts=" + Time.timeScale.ToString("F2") + " dt=" + Time.deltaTime.ToString("F3"));
+                    }
+                }
+                return animator.velocity;
+            }
             return Compute(animator);
+        }
+
+        // Lead 2 of the orchestrator (bugs (4) evaluation, flag-gated): -rub-rm-avatar "" | name. Each Animator that
+        // AnimationMotionRebind drives gets a generic Avatar built at run time (AvatarBuilder.BuildGenericAvatar, root
+        // motion node "" or the Animator's own name), so that Unity 2018.2 itself gives it root motion: hasRootMotion,
+        // velocity and OnAnimatorMove; Velocity/Drive above then step aside. RUB_RMAVATAR lines: what each Avatar did,
+        // and native vs emulated velocity side by side.
+        static string avatarMode;
+        static int compared;
+        static readonly HashSet<int> avatared = new HashSet<int>();
+
+        static void NativeAvatar(Animator animator)
+        {
+            if (!avatared.Add(animator.GetInstanceID())) return;
+            try
+            {
+                bool before = animator.hasRootMotion;
+                string node = avatarMode == "name" ? animator.gameObject.name : "";
+                Avatar avatar = AvatarBuilder.BuildGenericAvatar(animator.gameObject, node);
+                avatar.name = animator.gameObject.name + "_RubAvatar";
+                AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
+                animator.avatar = avatar;
+                animator.Play(state.fullPathHash, 0, state.normalizedTime);  // setting an avatar rebinds: keep the state
+                animator.Update(0f);
+                Debug.Log("RUB_RMAVATAR " + RubPath(animator.transform) + " node='" + node + "' valid=" + avatar.isValid + " human=" + avatar.isHuman +
+                          " hasRootMotion " + before + " -> " + animator.hasRootMotion + " applyRootMotion=" + animator.applyRootMotion);
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_RMAVATAR failed on " + animator.name + ": " + e.GetType().Name + " " + e.Message);
+            }
         }
 
         // Root motion at the physics step (bugs (4), rewriter RouteRootMotionPhysics). Actor.OnRebindAnimatorVelocity
@@ -366,6 +415,7 @@ namespace RubCompat
         {
             if (!on || rebind == null) return false;
             Animator animator = rebind.GetComponent<Animator>();
+            if (avatarMode != null && animator != null) NativeAvatar(animator);
             if (animator == null || !animator.isActiveAndEnabled || animator.hasRootMotion) return false;
             Compute(animator);  // every frame, so a state is followed from its start even while Actor ignores it
             return true;
