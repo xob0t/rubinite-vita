@@ -812,6 +812,11 @@ The light masks count at the screen's size, though LightMaskCamera draws them in
 | PlagueRootLevel | 15-21 | 126 | light_mask 3.4-3.8, Ripple Distortion_NamedGrab 1-1.4, poisonWater (PoisonGroundShader) 1, ShadowInWater 1 + 1, AllIn1 Underwater/Darken/Platform 2-3, GlobalLight 1, SpriteMask Mask_Outside/Inside 1.5 |
 | BeastLevel | 11-19 | 107 (50 2DxFX) | light_mask 2.6, static trunks 1.9, light_fade 1, ground 1 |
 | WitchLevel | 8-15 | 91 | Light 1.3, EnvironmentFX particles 1, backgrounds 3; no WaterReflection on screen in the fight (its 42 renderers are elsewhere in the level) |
+| NestlingLevel | 17-27 | 66 | light masks into LightingMap 7.6 (LightMask 3.2, ForegroundLightMask 1.9, static 2.4), Light glows 2.3 + the static candle glows' mesh, GlobalLight 1, Magma (2DxFX Liquid) 1, Sketch 1, two foregrounds 1.9, baked-fire candles 0.9 |
+| MasterLevel | 16-30 | 61 | SpriteMasks (stencil) 5.4 (Mask 3.2, StrikeFXMask 1.3, Mask 1.0), particle layers 2, Black 1, floor/water layers 3-4 |
+| GhostLevel | 3-14 | 70 | cloud particles 1, Distortion 0.5, baked fire 0.4 |
+
+A static sprite mesh (`RubStatic_*`) counts at most one screen however much its sprites overlap, so Nestling's candle glows (211 sprites, 4.1 screens at full size by the render agent's count) show as 1.
 
 PlagueRoot's PoisonGroundMaskCamera and ShadowInPlatformMaskCamera drew 0 renderers in every census of the fight, yet each clears and stores a screen-size target every frame: perf4's `-rub-mask-throttle` (the game's PlagueRootMaskCameraThrottle) is the cut, to be measured.
 The shader graphs left on screen in the fights are cheap per pixel (ShadowInWater and PoisonGround read two textures each); after perf3's fire and caustics the cost is the number of full-screen layers, not one dear shader.
