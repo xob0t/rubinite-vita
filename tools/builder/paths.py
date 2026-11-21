@@ -1,5 +1,6 @@
 """Paths the Unity-free build reads and writes."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -10,8 +11,12 @@ import common  # noqa: E402
 import progress  # noqa: E402, F401
 
 TARGET = common.TARGET
+# work/ and tools/external with the junctions resolved: in a worktree or a build snapshot (snapshot_build.py) they are
+# junctions to the main checkout's, and the builder's caches key on some of these paths (the shader programs'
+# shader_object.cache_path, ui_sprites; il2cpp.canonical for the code module), so every checkout uses the main one's.
+SHARED_WORK = Path(os.path.realpath(common.WORK))
 # The translated project the pipeline's rules produce (pipeline.py project --platform vita).
-PROJECT = common.WORK / f'rub-{TARGET}-vita'
+PROJECT = SHARED_WORK / f'rub-{TARGET}-vita'
 # Whether the project has the parity probe in (pipeline.py project --diag); its builds go to -diag folders.
 DIAG_MARKER = PROJECT / 'ProjectSettings' / 'downgrade-diag.txt'
 DIAG = DIAG_MARKER.exists() and DIAG_MARKER.read_text(encoding='utf-8') == 'True'
@@ -21,7 +26,7 @@ REFERENCE = ROOT / 'builds' / (f'rub-{TARGET}-vita-unity' + ('-diag' if DIAG els
 REFERENCE_MEDIA = REFERENCE / 'Media'
 # Files taken from Unity's installers (CGIncludes, the PS Vita player and its shader includes, IL2CPP):
 # what setup.py extracted from them, or an installed editor's.
-EDITOR_DATA = common.editor_data(TARGET)
+EDITOR_DATA = Path(os.path.realpath(common.editor_data(TARGET)))
 # The Windows build's player and tools, which only an installed editor has.
 INSTALLED_EDITOR_DATA = common.EDITORS / TARGET / 'Editor' / 'Data'
 CGINCLUDES = EDITOR_DATA / 'CGIncludes'
@@ -29,7 +34,7 @@ PSP2_PLAYER = EDITOR_DATA / 'PlaybackEngines' / 'PSP2Player'
 SDK = Path(common.setting('SCE_PSP2_SDK_DIR') or r'C:\vitasdk\sdk')
 PSP2CGC = SDK / 'host_tools' / 'bin' / 'psp2cgc.exe'
 # Scratch space and outputs.
-WORK = common.WORK / 'builder'
+WORK = SHARED_WORK / 'builder'
 # The pipeline's build folder (pipeline.py build --platform vita).
 OUT = ROOT / 'builds' / (f'rub-{TARGET}-vita' + ('-diag' if DIAG else ''))
 
