@@ -15,8 +15,8 @@ using UnityEngine.SceneManagement;
 //                         PlayerActions; nothing in the game's code changes. The real pad still works on the PS Vita
 //                         (the bot's presses are added to it).
 //   fight (default): in a level, walks to what starts the fight, then fights the target (LevelManager.boss, else the
-//                         nearest live enemy; KingCore's puppet QueenCore before the king; PlagueRootCore's snakes,
-//                         and any boss's parts once it takes no damage), steering around walls:
+//                         nearest live enemy; KingCore's puppet QueenCore before the king, EyesTree's kernel while
+//                         it's out, PlagueRootCore's snakes), steering around walls:
 //                         attack combos (Square), dodges every 2-4 s (Cross), aims (R held) and shoots (Circle),
 //                         critical strikes (L) after aiming, heals (D-pad up) under 55 % HP. The game has no jump.
 //                         Cutscenes and dialogue: Cross and Square (Triangle while talking) every 0.7 s.
@@ -557,7 +557,7 @@ namespace RubCompat
             // (120 s if it never took any). The tutorial's dummy is the lesson's, whatever it takes.
             if (tutorialTarget == null && (rangeTime > 8f || now - lastDamageAt > 15f))
             {
-                float away = damaged.ContainsKey(id) ? 15f : 120f;
+                float away = damaged.ContainsKey(id) || target == boss ? 15f : 120f;  // the level boss: back to it soon
                 blacklist[id] = now + away;
                 Debug.Log("RUB_AUTOPLAY target " + target.GetType().Name + "/" + target.name + " took no damage in " + (rangeTime > 8f ? "8 s in reach" : "15 s") +
                           " (dist " + (targetCenter.position - playerCenter.position).magnitude.ToString("F1") + "): another for " + away + " s");
@@ -723,7 +723,9 @@ namespace RubCompat
         float nextScan, lastTargetHP, lastDamageAt, rangeTime, damage;
         Component lastTarget;
         static Type enemyType;
-        static readonly string[] Proxies = { "queen" };
+        // Fought before the boss while they're out: KingCore's puppet (its hits drain his HP; he stays up the stage),
+        // EyesTree's kernel (the eye it pushes out while its body takes nothing).
+        static readonly string[] Proxies = { "queen", "eyeKernal" };
         // Bosses never hit themselves: PlagueRootCore (5 HP) loses one per PlagueRootBodyManager (a snake) killed.
         static readonly string[] Indirect = { "PlagueRootCore" };
         static readonly string[] PartLinks = { "user", "king" };
@@ -792,10 +794,10 @@ namespace RubCompat
                     if (Usable(proxy) && Alive(boss)) return proxy;
                 }
             bool indirect = boss != null && Array.IndexOf(Indirect, boss.GetType().Name) >= 0;
-            if (Alive(boss) && (!Usable(boss) || indirect))
-            {
+            if (Alive(boss) && indirect)  // a boss hit only through its parts: them, slow or not (EyesTree's roots are
+            {                              // parts too, but take nothing: only for these bosses)
                 ScanEnemies();
-                Component part = NearestPart(boss) ?? (indirect ? NearestPart(boss, true) : null);  // a boss hit only through its parts: them, slow or not
+                Component part = NearestPart(boss) ?? NearestPart(boss, true);
                 if (part != null) return part;
             }
             if (Usable(boss) && !indirect) return boss;
