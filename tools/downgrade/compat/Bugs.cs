@@ -619,6 +619,258 @@ namespace RubCompat
         void LateUpdate() { TimelineRoot.Late(); }
     }
 
+    // bugs (3)'s probes, each off unless its flag is given (RUB_WATCH lines):
+    //   -rub-bugs-player <s>      the player's position and state every s seconds, and at each 'End cutscene'-sized jump.
+    //   -rub-bugs-slice           after a critical's screen slice: every sliced piece (SlicedSprite) that draws, with its
+    //                             layer, material, shader, the _MainTex its property block gives, its screen rectangle;
+    //                             then the game frozen 4 s (RUB_WATCH slice freeze) for an emulator screenshot.
+    //   -rub-bugs-mats <regex>    5 s after each scene load and every 20 s: the renderers whose material name matches,
+    //                             with shader, isSupported, queue, colours and textures (render textures: format, created).
+    //   -rub-bugs-ui <s>          s seconds after each scene load (and every 3*s): the visible UGUI graphics outside the
+    //                             screen-space-overlay canvases, and the renderers on TextMeshPro shaders, with screen rects.
+    public class BugsWatch : MonoBehaviour
+    {
+        static float playerEvery = -1f, uiAfter = -1f;
+        static bool slice;
+        static System.Text.RegularExpressions.Regex mats;
+        static Type gamePlayCore, sliceCore, slicedSprite, graphic, canvasType;
+        float nextPlayer, nextMats = -1f, nextUi = -1f;
+        int lastScene = -1;
+        bool lastSlice;
+        int sliceFrame = -1, freezes;
+        Vector3 lastPos;
+
+        internal static void Install(string[] args)
+        {
+            playerEvery = RubFlags.Number(args, "-rub-bugs-player", -1f);
+            uiAfter = RubFlags.Number(args, "-rub-bugs-ui", -1f);
+            slice = RubFlags.Has(args, "-rub-bugs-slice");
+            string m = RubFlags.Value(args, "-rub-bugs-mats");
+            if (m != null) mats = new System.Text.RegularExpressions.Regex(m);
+            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null) return;
+            var go = new GameObject("RubBugsWatch");
+            DontDestroyOnLoad(go);
+            go.AddComponent<BugsWatch>();
+            Debug.Log("RUB_WATCH on: player " + playerEvery + " ui " + uiAfter + " slice " + slice + " mats " + m);
+        }
+
+        static Type Find(string name)
+        {
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type t = assembly.GetType(name, false);
+                if (t != null) return t;
+            }
+            return null;
+        }
+
+        static object Get(object target, string name)
+        {
+            if (target == null) return null;
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.FlattenHierarchy;
+            Type type = target as Type ?? target.GetType();
+            object self = target is Type ? null : target;
+            PropertyInfo property = type.GetProperty(name, flags);
+            if (property != null) return property.GetValue(self, null);
+            FieldInfo field = type.GetField(name, flags);
+            return field != null ? field.GetValue(self) : null;
+        }
+
+        static string Path(Transform t)
+        {
+            string p = t.name;
+            for (Transform u = t.parent; u != null; u = u.parent) p = u.name + "/" + p;
+            return p;
+        }
+
+        static string Screen(Bounds b)
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return "?";
+            Vector3 lo = cam.WorldToScreenPoint(b.min), hi = cam.WorldToScreenPoint(b.max);
+            return "x " + Mathf.Min(lo.x, hi.x).ToString("F0") + "-" + Mathf.Max(lo.x, hi.x).ToString("F0") + " y(top) " +
+                   (cam.pixelHeight - Mathf.Max(lo.y, hi.y)).ToString("F0") + "-" + (cam.pixelHeight - Mathf.Min(lo.y, hi.y)).ToString("F0");
+        }
+
+        static string Tex(Texture t)
+        {
+            if (t == null) return "null";
+            var rt = t as RenderTexture;
+            return t.name + " " + t.width + "x" + t.height + (rt != null ? " RT " + rt.format + " created=" + rt.IsCreated() : t is Texture2D ? " " + ((Texture2D)t).format : "");
+        }
+
+        static readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+
+        static string Mat(Renderer r)
+        {
+            Material m = r.sharedMaterial;
+            if (m == null) return "mat=null";
+            string s = "mat=" + m.name + " shader=" + (m.shader == null ? "null" : m.shader.name + (m.shader.isSupported ? "" : " UNSUPPORTED")) + " q=" + m.renderQueue;
+            if (m.HasProperty("_MainTex")) s += " matTex=" + Tex(m.GetTexture("_MainTex"));
+            r.GetPropertyBlock(block);
+            if (!block.isEmpty) s += " mpbTex=" + Tex(block.GetTexture("_MainTex"));
+            if (m.HasProperty("_Color")) s += " _Color=" + m.GetColor("_Color");
+            return s;
+        }
+
+        void Update()
+        {
+            try
+            {
+                int scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;
+                if (scene != lastScene)
+                {
+                    lastScene = scene;
+                    if (mats != null) nextMats = Time.unscaledTime + 5f;
+                    if (uiAfter > 0f) nextUi = Time.unscaledTime + uiAfter;
+                }
+                if (playerEvery > 0f) PlayerWatch();
+                if (slice) SliceWatch();
+                if (nextMats > 0f && Time.unscaledTime >= nextMats)
+                {
+                    nextMats = Time.unscaledTime + 20f;
+                    MatsDump();
+                }
+                if (nextUi > 0f && Time.unscaledTime >= nextUi)
+                {
+                    nextUi = Time.unscaledTime + 3f * uiAfter;
+                    UiDump();
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_WATCH failed: " + e.GetType().Name + " " + e.Message + " " + e.StackTrace);
+                enabled = false;
+            }
+        }
+
+        void PlayerWatch()
+        {
+            if (gamePlayCore == null) gamePlayCore = Find("GamePlayCore");
+            var player = Get(Get(gamePlayCore, "Instance"), "player") as Component;
+            if (player == null) return;
+            Vector3 pos = player.transform.position;
+            bool jump = (pos - lastPos).sqrMagnitude > 1f;
+            lastPos = pos;
+            if (!jump && Time.unscaledTime < nextPlayer) return;
+            nextPlayer = Time.unscaledTime + playerEvery;
+            object combustion = Get(player, "combustion_Debuff");
+            Debug.Log("RUB_WATCH player " + pos.ToString("F2") + " state=" + Get(player, "state") + " active=" + player.gameObject.activeInHierarchy +
+                      (jump ? " JUMP" : "") + (combustion != null ? " combustion=" + Get(combustion, "value") : "") + " scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
+        }
+
+        void SliceWatch()
+        {
+            if (sliceCore == null) sliceCore = Find("SliceScreenCore");
+            if (slicedSprite == null) slicedSprite = Find("SlicedSprite");
+            bool active = Equals(Get(sliceCore, "IsSliceActive"), true);
+            if (active != lastSlice)
+            {
+                lastSlice = active;
+                sliceFrame = 0;
+                Debug.Log("RUB_WATCH slice " + (active ? "ON" : "off") + " f" + Time.frameCount);
+            }
+            if (sliceFrame < 0) return;
+            sliceFrame++;
+            if (sliceFrame != 2 && sliceFrame != 20) return;
+            int n = 0;
+            if (slicedSprite != null)
+                foreach (UnityEngine.Object o in FindObjectsOfType(slicedSprite))
+                {
+                    var c = (Component)o;
+                    var r = c.GetComponent<Renderer>();
+                    if (r == null || !r.enabled || !c.gameObject.activeInHierarchy) continue;
+                    Debug.Log("RUB_WATCH piece +" + sliceFrame + " " + Path(c.transform) + " layer=" + LayerMask.LayerToName(c.gameObject.layer) + " vis=" + r.isVisible +
+                              " " + Screen(r.bounds) + " " + Mat(r) + " sort=" + r.sortingLayerName + "/" + r.sortingOrder);
+                    if (++n >= 40) break;
+                }
+            foreach (Camera cam in Camera.allCameras)
+            {
+                RenderTexture t = cam.targetTexture;
+                Debug.Log("RUB_WATCH cam +" + sliceFrame + " " + Path(cam.transform) + " depth=" + cam.depth + " target=" + Tex(t) + " clear=" + cam.clearFlags +
+                          " bg=" + cam.backgroundColor + " mask=" + cam.cullingMask);
+            }
+            if (lastSlice && sliceFrame == 2 && freezes < 6)
+            {
+                freezes++;
+                Debug.Log("RUB_WATCH slice freeze " + freezes + " f" + Time.frameCount);
+                StartCoroutine(Freeze());
+            }
+            if (sliceFrame >= 20) sliceFrame = -1;
+        }
+
+        System.Collections.IEnumerator Freeze()
+        {
+            float scale = Time.timeScale;
+            Time.timeScale = 0f;
+            yield return new WaitForSecondsRealtime(4f);
+            Time.timeScale = scale;
+            Debug.Log("RUB_WATCH unfreeze f" + Time.frameCount);
+        }
+
+        static void MatsDump()
+        {
+            int n = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                Material m = r.sharedMaterial;
+                if (m == null || !mats.IsMatch(m.name)) continue;
+                string tex = "";
+                foreach (string p in new[] { "_MainTex", "_Tex", "_MaskTex", "_AlphaTex" })
+                    if (m.HasProperty(p)) tex += " " + p + "=" + Tex(m.GetTexture(p));
+                Debug.Log("RUB_WATCH mat " + Path(r.transform) + " en=" + r.enabled + " act=" + r.gameObject.activeInHierarchy + " vis=" + r.isVisible + " layer=" +
+                          LayerMask.LayerToName(r.gameObject.layer) + " " + Mat(r) + tex + " kw=" + string.Join(",", m.shaderKeywords) + " sort=" + r.sortingLayerName + "/" + r.sortingOrder +
+                          " " + Screen(r.bounds));
+                if (++n >= 30) break;
+            }
+            Debug.Log("RUB_WATCH mats: " + n + " renderers match");
+        }
+
+        static object TmpText(Renderer r)
+        {
+            foreach (Component c in r.GetComponents<Component>())
+                if (c != null && c.GetType().Name.IndexOf("TextMeshPro", StringComparison.Ordinal) >= 0) return Get(c, "text");
+            return null;
+        }
+
+        static void UiDump()
+        {
+            if (graphic == null) graphic = Find("UnityEngine.UI.Graphic");
+            int n = 0;
+            if (graphic != null)
+                foreach (UnityEngine.Object o in FindObjectsOfType(graphic))
+                {
+                    var g = (Component)o;
+                    if (!g.gameObject.activeInHierarchy || !((Behaviour)g).enabled) continue;
+                    var canvas = Get(g, "canvas") as Canvas;
+                    if (canvas == null || canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
+                    var rt = g.transform as RectTransform;
+                    Vector3[] corners = new Vector3[4];
+                    rt.GetWorldCorners(corners);
+                    var b = new Bounds(corners[0], Vector3.zero);
+                    for (int i = 1; i < 4; i++) b.Encapsulate(corners[i]);
+                    Material m = Get(g, "materialForRendering") as Material;
+                    Texture t = Get(g, "mainTexture") as Texture;
+                    var sprite = Get(g, "sprite") as Sprite;
+                    Debug.Log("RUB_WATCH ui " + g.GetType().Name + " " + Path(g.transform) + " canvas=" + canvas.name + "@" + canvas.renderMode + " " + Screen(b) +
+                              " mat=" + (m == null ? "null" : m.name + "/" + m.shader.name) + " tex=" + Tex(t) +
+                              (sprite != null ? " sprite=" + sprite.name + " rect=" + sprite.rect + " trect=" + sprite.textureRect + " border=" + sprite.border : "") +
+                              " type=" + Get(g, "type") + " color=" + Get(g, "color"));
+                    if (++n >= 60) break;
+                }
+            int k = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                if (!r.enabled || !r.isVisible) continue;
+                Material m = r.sharedMaterial;
+                if (m == null || m.shader == null || m.shader.name.IndexOf("TextMeshPro", StringComparison.Ordinal) < 0) continue;
+                Debug.Log("RUB_WATCH tmp " + Path(r.transform) + " " + Screen(r.bounds) + " " + Mat(r) + " text='" + TmpText(r) + "'");
+                if (++k >= 30) break;
+            }
+            Debug.Log("RUB_WATCH ui: " + n + " graphics outside overlay canvases, " + k + " TMP renderers");
+        }
+    }
+
     public class Bugs : MonoBehaviour
     {
         static bool probe;
@@ -675,6 +927,7 @@ namespace RubCompat
         {
             RootMotion.Configure(args);
             TimelineRoot.Configure(args);
+            BugsWatch.Install(args);
             pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");
             hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");
