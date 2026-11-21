@@ -1425,6 +1425,7 @@ def native_plugins(output: Path):
         script = HERE / 'native' / name / 'build.py'
         progress.run(f'Native plugin {name}', [sys.executable, script], ARTIFACTS / 'tools' / f'native-{name}.log')
         for file in files:
+            (folder / file).unlink(missing_ok=True)  # not through a hard link into another build (infra3)
             shutil.copy2(WORK / 'native' / name / file, folder / file)
     log(f'Native plugins in {folder}: {", ".join(f for files in NATIVE_PLUGINS.values() for f in files)}')
 
@@ -1443,6 +1444,7 @@ def boot_config(output: Path):
     jobs = build_switches('vita', ('player',))['RUB_GFX_JOBS'] == 'on'
     if jobs:
         lines.insert(0, 'gfx-enable-gfx-jobs=1')
+    path.unlink()  # a new file, not through a hard link into another build (infra3)
     path.write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
     log(f'Graphics jobs {"on" if jobs else "off"} in {path}')
 
