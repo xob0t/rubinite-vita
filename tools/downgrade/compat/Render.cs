@@ -1178,6 +1178,13 @@ namespace RubCompat
             gameHeight = Screen.height;
             string r = RubFlags.Value(args, "-rub-resolution");
             if (r != null && r != "game" && !SetResolution(r)) Debug.Log("RUB_PERF5 resolution refused: '" + r + "' (want <w>x<h>, 64-960 x 64-544)");
+            string m = RubFlags.Value(args, "-rub-mask-scale");
+            if (m != null)
+            {
+                string names = RubFlags.Word(args, "-rub-mask-scale", 2);
+                if (names != null && !names.StartsWith("-rub-")) maskNames = names.Split(',');
+                Debug.Log("RUB_PERF5 mask scale " + (SetMaskScale(m) ? m : "refused: '" + m + "'") + " for " + string.Join(",", maskNames));
+            }
         }
 
         internal static bool SetResolution(string value)
@@ -1192,6 +1199,43 @@ namespace RubCompat
             resolutionText = value;
             Debug.Log("RUB_PERF5 resolution " + value + ": Screen.SetResolution(" + w + ", " + h + ") from " + Screen.width + "x" + Screen.height);
             return true;
+        }
+
+        //   -rub-mask-scale <f>|game [names]  the screen masks RenderTextureResizeWithScreen sizes (the game's own resizer,
+        //                            which its graphics quality already scales: Medium 0.5, Low 0.25) at most f of the screen:
+        //                            the masks named (comma-separated; default LightingMap) or 'all'. Their resizers re-apply
+        //                            the size every frame, so it is also a -rub-ab switch ('mask-scale=game/0.25').
+        static float maskScale = -1f;
+        static string maskScaleText = "game";
+        static string[] maskNames = { "LightingMap" };
+        static readonly Dictionary<int, bool> maskById = new Dictionary<int, bool>();
+
+        internal static float MaskScale(float scale, RenderTexture rt)
+        {
+            if (maskScale <= 0f || rt == null || scale <= maskScale) return scale;
+            int id = rt.GetInstanceID();
+            bool named;
+            if (!maskById.TryGetValue(id, out named))
+            {
+                maskById[id] = named = maskNames.Length == 1 && maskNames[0] == "all" || System.Array.IndexOf(maskNames, rt.name) >= 0;
+                if (named) Debug.Log("RUB_PERF5 mask scale " + rt.name + ": at most " + maskScale.ToString("0.###", CultureInfo.InvariantCulture) + " of the screen");
+            }
+            return named ? maskScale : scale;
+        }
+
+        internal static bool SetMaskScale(string value)
+        {
+            float f;
+            if (value == "game") f = -1f;
+            else if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f) || f < 0.0625f || f > 1f) return false;
+            maskScale = f;
+            maskScaleText = value;
+            return true;
+        }
+
+        internal static string ReadMaskScale()
+        {
+            return maskScaleText;
         }
 
         // what the screen is now: "game" while at the game's own size, else <w>x<h>

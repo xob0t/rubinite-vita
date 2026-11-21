@@ -800,6 +800,24 @@ Unity's API is the main thread's only, for the game's scripts as for RubCompat, 
 The GPU and rendering half of the fights' frame (perf5, 2026-11-21/22; perf4 has the CPU half).
 The question for each fight is how much of its frame waits on the GPU, and which layers the GPU spends it on.
 
+### GPU or CPU, under fight load
+
+Console, 2026-11-22 00:12-00:38, builds/ of acba1e8 (the arena fix), the bot fighting, `-rub-ab gpu-mhz=222/166 every 20` (A B B A in the same fight) with `-rub-threads 10` (work/console-results/perf5-gpu-split.md).
+A GPU-bound frame grows by up to a third at 166 MHz; a CPU-bound one doesn't change.
+
+| Fight | 222 MHz, ms | 166 MHz, ms | `render` (FinishFrameRendering), ms | Bound by |
+| --- | --- | --- | --- | --- |
+| NestlingLevel | 41.8 | 45.0 | 8.3 | partly the GPU (about 3 ms of wait) |
+| EyesTreeLevel | 53.7 | 50.9 | 15.5 | the main thread |
+| PlagueRootLevel | 74.1 | 70.4 | 15.3 | the main thread (2D physics 16.1) |
+| WitchLevel | 51.7 | 52.5 | 17.4 | the main thread |
+| BeastLevel | 36.8 | 35.6 | 10.2 | the main thread |
+| GhostLevel | 39.4 | 38.7 | 8.7 | the main thread |
+
+The main thread is 85-90 % busy, the render thread (UnityGfxDeviceWorker) 17-22 %, the two job workers 20-34 % each.
+So under fight load the rendering cost is the main thread's own work in FinishFrameRendering (culling, sorting and the command stream per camera and renderer, the overlay canvases), not a wait for the GPU: the idle runs' GPU-bound EyesTree and Nestling (perf3) aren't any more, because the fight's CPU work grew past the GPU's.
+What cuts it is fewer renderers, cameras and material changes, not cheaper pixels; a smaller back buffer can only help Nestling.
+
 ### What the GPU has to draw
 
 `cover=` (Diag's heartbeat) is the screens of fill the visible renderers' rectangles add up to, clipped to the screen; RUB_COVER lists the largest by key, `Name@SortingLayer/Shader`.
