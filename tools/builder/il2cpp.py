@@ -24,7 +24,12 @@ class libraries of the unityjit profile those reference.
 
 A build directory under work/builder/il2cpp keeps the staging area and psp2snc's object cache, so a
 rebuild recompiles only C++ files whose content changed; when no input changed at all the previous
-outputs are reused.
+outputs are reused. il2cpp keys each cached object on the compiler, its arguments, the source file's
+path and the hashes of the source and its headers (Unity.IL2CPP.Building's CompilationInvocation.Hash),
+and after a build deletes every file in the cache folder that build didn't use (CppProgramBuilder.
+CleanWorkingDirectory). il2cpp gets the canonical paths of its tools and of the build directory, with
+the junctions resolved (canonical()), so the main checkout, the worktrees and the build snapshots
+(tools/console/snapshot_build.py) hand it the same paths and share one cache.
 
 Against Unity's own build of the same project, global-metadata.dat, the *-resources.dat files,
 pthread.suprx and platform_native_link.xml come out identical, and so do the compiled objects but
@@ -588,11 +593,18 @@ def digest(*parts):
     return h.hexdigest()
 
 
+def canonical(path):
+    """The path with its junctions resolved: work/ and tools/external are junctions to the main checkout's in a
+    worktree or a build snapshot (docs/worktrees.md). il2cpp's object cache is keyed on the paths it compiles
+    from (the module docstring), so every checkout passes the same ones."""
+    return Path(os.path.realpath(path))
+
+
 def check_path_lengths(work=BUILD):
     """Stop with what to do when a file il2cpp.exe reads before it compiles (the libil2cpp headers it hashes) or its
     work folder has a path over 259 characters: il2cpp.exe can't open it (common.LONGEST_IL2CPP_FILE) and dies with
     an unhandled PathTooLongException."""
-    trees = [LIBIL2CPP, IL2CPP_ROOT.parent / 'external', PSP2_IL2CPP, work]
+    trees = [canonical(p) for p in (LIBIL2CPP, IL2CPP_ROOT.parent / 'external', PSP2_IL2CPP, work)]
     longest = max((p for tree in trees if tree.exists() for p in tree.rglob('*')), key=lambda p: len(str(p)))
     if len(str(longest)) > paths.common.MAX_PATH:
         raise RuntimeError(
@@ -606,6 +618,7 @@ def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BU
     """Build the code module and copy what the code step writes into `out`. Returns a dict of timings."""
     times = {}
     start = time.time()
+    work = canonical(work)
     inputs = gather(project)
     if count is None:
         if not data_file_count(out):
@@ -680,11 +693,15 @@ def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BU
 
         # psp2snc names file-local symbols by a hash of the source file's path, so objects compiled in
         # another folder do not link with new ones: the object cache starts over when the folder moves.
-        cache, folder = work / 'cache', work / 'cache' / 'folder.txt'
-        if cache.exists() and not (folder.exists() and folder.read_text(encoding='utf-8') == str(work.resolve())):
+        # The record is beside the cache, not in it: il2cpp deletes every file of the cache folder its build
+        # didn't use (the module docstring), so a record inside was gone after each build and the next one
+        # started over with an empty cache (infra3: every module compiled all 800 objects, about 200 s).
+        cache, folder = work / 'cache', work / 'cache-folder.txt'
+        if cache.exists() and not (folder.exists() and folder.read_text(encoding='utf-8') == str(work)):
             shutil.rmtree(cache)
         cache.mkdir(parents=True, exist_ok=True)
-        folder.write_text(str(work.resolve()), encoding='utf-8')
+        (cache / 'folder.txt').unlink(missing_ok=True)  # the old record's place
+        folder.write_text(str(work), encoding='utf-8')
         command = il2cpp_command(inputs, roots, managed, module, generated, work / 'ApplicationInfo.o', cache)
         times['il2cpp'] = run(command, work / 'il2cpp.log', 'IL2CPP', cwd=work)  # psp2ld writes its stub archive here
         stamp_file.write_text(stamp)
@@ -731,7 +748,7 @@ def il2cpp_command(inputs, roots, managed, module, generated, appinfo_o, cache):
         if p.name in used and p not in explicit:
             explicit.append(p)
     return [
-        IL2CPP,
+        canonical(IL2CPP),  # it finds libil2cpp from its own folder: the same paths from every checkout (canonical)
         '--convert-to-cpp',
         '--dotnetprofile=unityjit',
         '--compile-cpp',
@@ -743,8 +760,8 @@ def il2cpp_command(inputs, roots, managed, module, generated, appinfo_o, cache):
         f'--cachedirectory={cache}',
         f'--compiler-flags=-O3 -D{NRE_DEFINE}{il2cpp_locks.compiler_flags()}',  # cpu: + -DRUB_FAST_LOCKS
         f'--linker-flags=--strip-unused-data --strip-duplicates {appinfo_o}',
-        f'--plugin={PLUGIN}',
-        f'--map-file-parser={MAP_FILE_PARSER}',
+        f'--plugin={canonical(PLUGIN)}',
+        f'--map-file-parser={canonical(MAP_FILE_PARSER)}',
         '--emit-null-checks',
         '--enable-array-bounds-check',
         *(f'--assembly={p}' for p in explicit),
