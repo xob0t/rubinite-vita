@@ -524,11 +524,12 @@ namespace RubCompat
     }
 
     // Timeline's internal animation playables (2018.3-2019): an offset of the root, motion as deltas, the
-    // root's scale removed. Here each is a pass-through mixer whose inputs weigh 1. The offsets aren't lost:
+    // root's scale removed. Here each is a pass-through mixer whose inputs weigh 1, an IPlayable (Timeline passes them
+    // to PlayableGraph.Connect<U, V>: without the interface IL2CPP throws MethodAccessException on GetHandle). The offsets aren't lost:
     // each offset mixer is registered with compat/Bugs.cs TimelineRoot (rubinite-bugs), which writes the bound
     // Animators' root positions after the animators run, offsets applied (2018.2 has no root motion without an
     // Avatar, so its own offset playable would do nothing for the game's Animators).
-    public struct UnityEngine_Animations_AnimationOffsetPlayable
+    public struct UnityEngine_Animations_AnimationOffsetPlayable : IPlayable
     {
         readonly AnimationMixerPlayable mixer;
         UnityEngine_Animations_AnimationOffsetPlayable(AnimationMixerPlayable mixer) { this.mixer = mixer; }
@@ -555,7 +556,7 @@ namespace RubCompat
         }
     }
 
-    public struct UnityEngine_Animations_AnimationMotionXToDeltaPlayable
+    public struct UnityEngine_Animations_AnimationMotionXToDeltaPlayable : IPlayable
     {
         readonly AnimationMixerPlayable mixer;
         UnityEngine_Animations_AnimationMotionXToDeltaPlayable(AnimationMixerPlayable mixer) { this.mixer = mixer; }
@@ -572,7 +573,7 @@ namespace RubCompat
         public static implicit operator Playable(UnityEngine_Animations_AnimationMotionXToDeltaPlayable playable) { return playable.mixer; }
     }
 
-    public struct UnityEngine_Animations_AnimationRemoveScalePlayable
+    public struct UnityEngine_Animations_AnimationRemoveScalePlayable : IPlayable
     {
         readonly AnimationMixerPlayable mixer;
         UnityEngine_Animations_AnimationRemoveScalePlayable(AnimationMixerPlayable mixer) { this.mixer = mixer; }
