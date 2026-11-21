@@ -46,6 +46,87 @@ partial class DowngradeAssemblies
         return count + 1;
     }
 
+    // Root motion at the physics step (bugs (4), compat/Bugs.cs RootMotion.SetVelocity): Actor.OnRebindAnimatorVelocity
+    // turns the root velocity into real time (x 1/Time.timeScale, x 1000 at timeScale 0) in frame K's animation step,
+    // the bodies get it in frame K+1's Update, and frame K+2's physics moves them by it in game time. A hit's slow
+    // motion (timeScale 0.02) that ends in between gives one step 50 times the clip's speed; at the PS Vita's 20 fps
+    // (and Vita3K's 5-10) the frames are long enough for that to carry a boss through the arena's walls.
+    // (1) Actor.OnRebindAnimatorVelocity calls RubCompat.RootMotion.ActorSet(this) before it returns (the timeScale
+    //     it divided by);
+    // (2) RigidbodyTopdown.Process's velocity write (the sum with animationVelocity) and the three
+    //     "rigidbody.linearVelocity = actor.velocity" writes go through RubCompat.RootMotion.SetVelocity, which notes
+    //     the root motion part; RubCompat.RootMotionPhysics rescales it to the timeScale of the step that moves it.
+    static int RouteRootMotionPhysics(ModuleDefinition module)
+    {
+        TypeDefinition actor = module.GetType("Actor");
+        if (actor == null) return 0;
+        int count = 0;
+        MethodDefinition rebind = actor.Methods.Single(m => m.Name == "OnRebindAnimatorVelocity" && !m.HasParameters);
+        MethodReference actorSet = CompatMethod(module, "RootMotion", "ActorSet");
+        ILProcessor il = rebind.Body.GetILProcessor();
+        foreach (Instruction ret in rebind.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList())
+        {
+            // ret -> ldarg.0; call ActorSet; ret (branches to the ret now land on the ldarg.0)
+            Instruction call = il.Create(OpCodes.Call, actorSet);
+            Instruction newRet = il.Create(OpCodes.Ret);
+            ret.OpCode = OpCodes.Ldarg_0;
+            ret.Operand = null;
+            il.InsertAfter(ret, call);
+            il.InsertAfter(call, newRet);
+            count++;
+        }
+        Count("Actor.OnRebindAnimatorVelocity ActorSet", count);
+        MethodReference setTopdown = CompatMethod(module, "RootMotion", "SetVelocity");
+        MethodReference setDirect = CompatMethod(module, "RootMotion", "SetVelocityOfActor");
+        int topdown = 0, direct = 0;
+        foreach (TypeDefinition type in AllTypes(module.Types))
+            foreach (MethodDefinition method in type.Methods.Where(m => m.HasBody))
+            {
+                var list = method.Body.Instructions;
+                for (int i = 1; i < list.Count; i++)
+                {
+                    var called = list[i].Operand as MethodReference;
+                    if ((list[i].OpCode != OpCodes.Call && list[i].OpCode != OpCodes.Callvirt) || called == null ||
+                        (called.Name != "set_linearVelocity" && called.Name != "set_velocity") || (called.DeclaringType.FullName != "UnityEngine.Rigidbody2D" && called.DeclaringType.FullName != "RubCompat.UnityEngine_Rigidbody2D"))
+                        continue;
+                    var before = list[i - 1].Operand as MethodReference;
+                    if (type.FullName == "RigidbodyTopdown" && method.Name == "Process" && before != null && before.Name == "op_Addition")
+                    {
+                        // [rb, v] -> [rb, v, this.animationVelocity, this.actor] -> SetVelocity(rb, v, animation, actor)
+                        FieldDefinition animation = type.Fields.Single(f => f.Name == "animationVelocity");
+                        FieldDefinition owner = type.Fields.Single(f => f.Name == "actor");
+                        ILProcessor p = method.Body.GetILProcessor();
+                        Instruction at = list[i];
+                        p.InsertBefore(at, p.Create(OpCodes.Ldarg_0));
+                        p.InsertBefore(at, p.Create(OpCodes.Ldfld, animation));
+                        p.InsertBefore(at, p.Create(OpCodes.Ldarg_0));
+                        p.InsertBefore(at, p.Create(OpCodes.Ldfld, owner));
+                        at.OpCode = OpCodes.Call;
+                        at.Operand = setTopdown;
+                        topdown++;
+                        i += 4;
+                    }
+                    else if (before != null && before.Name == "get_velocity" && before.DeclaringType.FullName == "Actor")
+                    {
+                        // [rb, actor] get_velocity [rb, v] -> dup the actor first: [rb, actor, v] -> SetVelocityOfActor(rb, actor, v)
+                        ILProcessor p = method.Body.GetILProcessor();
+                        p.InsertBefore(list[i - 1], p.Create(OpCodes.Dup));
+                        i++;
+                        list[i].OpCode = OpCodes.Call;
+                        list[i].Operand = setDirect;
+                        direct++;
+                    }
+                }
+            }
+        if (topdown != 1)
+            throw new System.Exception("RigidbodyTopdown.Process: " + topdown + " root motion velocity writes, expected 1; its calls: " + string.Join(", ",
+                module.GetType("RigidbodyTopdown").Methods.Single(m => m.Name == "Process").Body.Instructions
+                    .Where(x => x.Operand is MethodReference).Select(x => ((MethodReference)x.Operand).DeclaringType.Name + "." + ((MethodReference)x.Operand).Name)));
+        Count("RigidbodyTopdown.Process SetVelocity", topdown);
+        Count("rigidbody.velocity = actor.velocity", direct);
+        return count + topdown + direct;
+    }
+
     // Timeline root offsets (compat/Bugs.cs TimelineRoot, Unity6.cs): the AnimationOffsetPlayable stand-ins are
     // pass-through AnimationMixerPlayables, and Timeline's AnimationOutputWeightProcessor.FindMixers takes every
     // AnimationMixerPlayable for a mixer whose weight sum it writes into its parent each frame: a stand-in under a clip

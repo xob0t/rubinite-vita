@@ -71,13 +71,25 @@ namespace RubCompat
         static readonly Dictionary<int, Curve> byClip = new Dictionary<int, Curve>();
         static readonly Dictionary<int, Track> tracks = new Dictionary<int, Track>();
         static readonly List<AnimatorClipInfo> infos = new List<AnimatorClipInfo>();
-        static int logged;
+        static int logged, fastLogged;
+        static float logOver = -1f;
 
         internal static void Configure(string[] args)
         {
             on = RubFlags.Value(args, "-rub-root-motion", "on", "on") == "on";
             file = RubFlags.Value(args, "-rub-root-motion-file");
-            Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + (file != null ? " (table from " + file + ")" : ""));
+            logOver = RubFlags.Number(args, "-rub-rm-log", -1f);
+            physicsFix = RubFlags.Value(args, "-rub-rm-physics", "on", "on") == "on";
+            avatarMode = RubFlags.Value(args, "-rub-rm-avatar");
+            Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + " physics-step rescale " + (physicsFix ? "on" : "off") + (file != null ? " (table from " + file + ")" : "") + (logOver >= 0f ? " log over " + logOver : ""));
+            RootMotionWatch.Install(args);
+        }
+
+        internal static string RubPath(Transform t)
+        {
+            string p = t.name;
+            for (Transform u = t.parent; u != null; u = u.parent) p = u.name + "/" + p;
+            return p;
         }
 
         // The table's lines by clip name, each parsed when an Animator first plays that clip (the whole table is 280 KB).
@@ -210,6 +222,8 @@ namespace RubCompat
             bool transition = animator.IsInTransition(0);
             AnimatorStateInfo next = transition ? animator.GetNextAnimatorStateInfo(0) : default(AnimatorStateInfo);
             Vector3 delta = Vector3.zero;
+            int prevHash = track.hash;
+            float prevNt = track.nt;
             if (!fresh)
             {
                 // A state goes on from where it was last frame (as the current or the next one); one that just began
@@ -237,6 +251,19 @@ namespace RubCompat
                 logged++;
                 Debug.Log("RUB_ROOTMOTION " + animator.name + " moves " + track.velocity.ToString("F2") + " a second (frame " + Time.frameCount + ")");
             }
+            if (logOver >= 0f && track.velocity.magnitude > logOver && fastLogged < 400)
+            {
+                fastLogged++;
+                infos.Clear();
+                animator.GetCurrentAnimatorClipInfo(0, infos);
+                string clips = "";
+                for (int i = 0; i < infos.Count; i++) clips += (infos[i].clip != null ? infos[i].clip.name : "null") + "*" + infos[i].weight.ToString("F2") + (Of(infos[i].clip) == null ? "(no curve)" : "") + ",";
+                Debug.Log("RUB_RMFAST f" + Time.frameCount + " " + RubPath(animator.transform) + " v=" + track.velocity.ToString("F1") + " d=" + delta.ToString("F3") +
+                          " dt=" + dt.ToString("F4") + " ts=" + Time.timeScale.ToString("F3") + " fdt=" + Time.fixedDeltaTime.ToString("F4") + " speed=" + animator.speed.ToString("F2") +
+                          " prev=" + prevHash + "@" + prevNt.ToString("F3") + " cur=" + current.fullPathHash + " nt=" + current.normalizedTime.ToString("F3") + " len=" + current.length.ToString("F2") + " trans=" + transition +
+                          (transition ? " next=" + next.fullPathHash + " nnt=" + next.normalizedTime.ToString("F3") : "") + " clips=" + clips +
+                          " scale=" + animator.transform.lossyScale.ToString("F2"));
+            }
             return track.velocity;
         }
 
@@ -244,8 +271,151 @@ namespace RubCompat
         public static Vector3 Velocity(Animator animator)
         {
             if (animator == null) return Vector3.zero;
-            if (!on || animator.hasRootMotion) return animator.velocity;
+            if (!on || animator.hasRootMotion)
+            {
+                if (avatarMode != null && on && compared < 600 && Time.frameCount % 3 == 0)
+                {
+                    // the native velocity beside this file's emulation of it, for the same frame
+                    Vector3 native = animator.velocity, ours = Compute(animator);
+                    if (native.sqrMagnitude > 0.01f || ours.sqrMagnitude > 0.01f)
+                    {
+                        compared++;
+                        infos.Clear();
+                        animator.GetCurrentAnimatorClipInfo(0, infos);
+                        Debug.Log("RUB_RMAVATAR cmp f" + Time.frameCount + " " + RubPath(animator.transform) + " native=" + native.ToString("F2") + " ours=" + ours.ToString("F2") +
+                                  " clip=" + (infos.Count > 0 && infos[0].clip != null ? infos[0].clip.name : "-") + " nt=" + animator.GetCurrentAnimatorStateInfo(0).normalizedTime.ToString("F2") +
+                                  " ts=" + Time.timeScale.ToString("F2") + " dt=" + Time.deltaTime.ToString("F3"));
+                    }
+                }
+                return animator.velocity;
+            }
             return Compute(animator);
+        }
+
+        // Lead 2 of the orchestrator (bugs (4) evaluation, flag-gated): -rub-rm-avatar "" | name. Each Animator that
+        // AnimationMotionRebind drives gets a generic Avatar built at run time (AvatarBuilder.BuildGenericAvatar, root
+        // motion node "" or the Animator's own name), so that Unity 2018.2 itself gives it root motion: hasRootMotion,
+        // velocity and OnAnimatorMove; Velocity/Drive above then step aside. RUB_RMAVATAR lines: what each Avatar did,
+        // and native vs emulated velocity side by side.
+        static string avatarMode;
+        static int compared;
+        static readonly HashSet<int> avatared = new HashSet<int>();
+
+        static void NativeAvatar(Animator animator)
+        {
+            if (!avatared.Add(animator.GetInstanceID())) return;
+            try
+            {
+                bool before = animator.hasRootMotion;
+                string node = avatarMode == "name" ? animator.gameObject.name : "";
+                // 2018.2's AvatarBuilder wants the Animator's object as the top of its hierarchy: out of its parent for the build
+                Transform parent = animator.transform.parent;
+                int sibling = animator.transform.GetSiblingIndex();
+                animator.transform.SetParent(null, false);
+                Avatar avatar;
+                try { avatar = AvatarBuilder.BuildGenericAvatar(animator.gameObject, node); }
+                finally { animator.transform.SetParent(parent, false); animator.transform.SetSiblingIndex(sibling); }
+                avatar.name = animator.gameObject.name + "_RubAvatar";
+                AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
+                animator.avatar = avatar;
+                animator.Play(state.fullPathHash, 0, state.normalizedTime);  // setting an avatar rebinds: keep the state
+                animator.Update(0f);
+                Debug.Log("RUB_RMAVATAR " + RubPath(animator.transform) + " node='" + node + "' valid=" + avatar.isValid + " human=" + avatar.isHuman +
+                          " hasRootMotion " + before + " -> " + animator.hasRootMotion + " applyRootMotion=" + animator.applyRootMotion);
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_RMAVATAR failed on " + animator.name + ": " + e.GetType().Name + " " + e.Message);
+            }
+        }
+
+        // Root motion at the physics step (bugs (4), rewriter RouteRootMotionPhysics). Actor.OnRebindAnimatorVelocity
+        // divides the root velocity by Time.timeScale (x 999.99994 at 0) in frame K's animation step, the bodies take it
+        // in frame K+1's Update, and frame K+2's physics moves them by it in game time. When the timeScale rises in
+        // between (the end of a hit's 0.02 slow motion), that one step carries the clip's motion times 50; at the PS
+        // Vita's 20 fps or Vita3K's 5-10 fps, 3-20 steps of 0.016 s run in such a frame, enough for a boss's charge to
+        // go 100 units through the arena's walls into the void (emu (4) 21:15: Beast 120 units away, Master, Nestling).
+        // At the PC's 60+ fps a step is a frame and the slow motion's recovery curve spans many frames, so the excess
+        // stays small there. Here the root-motion part of the body's velocity is rescaled, in the first FixedUpdate
+        // after each write, by (timeScale Actor divided by) / (timeScale of this step): the motion Actor meant.
+        // Only ever down (the slow motion ended): when it begins, the first step's velocity is the clip's at timeScale 1
+        // and Unity's fixed-step loop still has up to 0.016 s of the old step to catch up in 0.0003 s steps; x 50 there
+        // moved Ghost 25 units in a frame (Vita3K, ghost-on.log f3140). The game's own one-step lag there is harmless.
+        //   -rub-rm-physics on|off   (default on)
+        static bool physicsFix = true;
+        static readonly Dictionary<int, float> actorScale = new Dictionary<int, float>();
+
+        internal class Pending
+        {
+            internal Rigidbody2D body;
+            internal Vector2 animation;
+            internal float scale;
+        }
+
+        internal static readonly Dictionary<int, Pending> pending = new Dictionary<int, Pending>();
+
+        // Actor.OnRebindAnimatorVelocity, before it returns: the timeScale it divided by.
+        public static void ActorSet(Component actor)
+        {
+            if (actor != null) actorScale[actor.GetInstanceID()] = Time.timeScale;
+        }
+
+        static float ScaleOf(Component actor)
+        {
+            float s;
+            return actor != null && actorScale.TryGetValue(actor.GetInstanceID(), out s) ? s : Time.timeScale;
+        }
+
+        static void Note(Rigidbody2D body, Vector2 animation, Component actor)
+        {
+            if (!physicsFix || body == null) return;
+            int id = body.GetInstanceID();
+            if (animation == Vector2.zero) { pending.Remove(id); return; }
+            Pending p;
+            if (!pending.TryGetValue(id, out p)) pending[id] = p = new Pending();
+            p.body = body;
+            p.animation = animation;
+            p.scale = ScaleOf(actor);
+            RootMotionPhysics.Ensure();
+        }
+
+        // RigidbodyTopdown.Process: rigidbody.velocity = move + force + animationVelocity + other + push.
+        public static void SetVelocity(Rigidbody2D body, Vector2 velocity, Vector2 animation, Component actor)
+        {
+            body.velocity = velocity;
+            Note(body, animation, actor);
+        }
+
+        // PlayerTrackingKnife, ShellCore, ThrowingKnife2: rigidbody.velocity = actor.velocity.
+        public static void SetVelocityOfActor(Rigidbody2D body, Component actor, Vector2 velocity)
+        {
+            body.velocity = velocity;
+            Note(body, velocity, actor);
+        }
+
+        internal static void Rescale()
+        {
+            if (pending.Count == 0) return;
+            float now = Time.timeScale;
+            if (now <= 0f) return;
+            foreach (Pending p in pending.Values)
+            {
+                if (p.body == null) continue;
+                // Actor's factor: 1 / timeScale, 999.99994 at 0.
+                float meant = p.scale > 0f ? p.scale : 0.001f;
+                float f = meant / now;
+                if (f < 0.999f)  // only down: see below
+                {
+                    if (logOver >= 0f && p.animation.magnitude * Mathf.Abs(f - 1f) > logOver && fastLogged < 400)
+                    {
+                        fastLogged++;
+                        Debug.Log("RUB_RMSTEP f" + Time.frameCount + " " + RubPath(p.body.transform) + " root " + p.animation.ToString("F1") + " x " + f.ToString("F3") +
+                                  " (Actor's timeScale " + p.scale.ToString("F3") + ", this step's " + now.ToString("F3") + ") body v " + p.body.velocity.ToString("F1"));
+                    }
+                    p.body.velocity += p.animation * (f - 1f);
+                }
+            }
+            pending.Clear();
         }
 
         // AnimationMotionRebind.LateUpdate (rewriter/Bugs.cs): whether to call its OnAnimatorMove, which Unity 2018.2
@@ -254,9 +424,108 @@ namespace RubCompat
         {
             if (!on || rebind == null) return false;
             Animator animator = rebind.GetComponent<Animator>();
+            if (avatarMode != null && animator != null) NativeAvatar(animator);
             if (animator == null || !animator.isActiveAndEnabled || animator.hasRootMotion) return false;
             Compute(animator);  // every frame, so a state is followed from its start even while Actor ignores it
             return true;
+        }
+    }
+
+    // RootMotion.Rescale before the physics: FixedUpdate scripts run before Physics2DFixedUpdate, and this one first.
+    [DefaultExecutionOrder(-32000)]
+    public class RootMotionPhysics : MonoBehaviour
+    {
+        static RootMotionPhysics instance;
+
+        internal static void Ensure()
+        {
+            if (instance != null) return;
+            var go = new GameObject("RubRootMotionPhysics");
+            DontDestroyOnLoad(go);
+            instance = go.AddComponent<RootMotionPhysics>();
+        }
+
+        void FixedUpdate()
+        {
+            RootMotion.Rescale();
+        }
+    }
+
+    // -rub-rm-watch <s> (bugs (4) probe): every AnimationMotionRebind's Actor, each frame: a RUB_RMJUMP line when it
+    // moves more than 2 units in a frame, and a RUB_RMPOS line per actor every <s> seconds.
+    public class RootMotionWatch : MonoBehaviour
+    {
+        static float every = -1f;
+        static Type rebindType;
+        readonly Dictionary<int, Vector3> last = new Dictionary<int, Vector3>();
+        float nextPos, nextFind;
+        UnityEngine.Object[] rebinds = new UnityEngine.Object[0];
+        int jumps;
+
+        internal static void Install(string[] args)
+        {
+            every = RubFlags.Number(args, "-rub-rm-watch", -1f);
+            if (every <= 0f) return;
+            var go = new GameObject("RubRootMotionWatch");
+            DontDestroyOnLoad(go);
+            go.AddComponent<RootMotionWatch>();
+        }
+
+        static object Get(object target, string name)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            if (target == null) return null;
+            PropertyInfo p = target.GetType().GetProperty(name, flags);
+            if (p != null) return p.GetValue(target, null);
+            FieldInfo f = target.GetType().GetField(name, flags);
+            return f != null ? f.GetValue(target) : null;
+        }
+
+        void LateUpdate()
+        {
+            try
+            {
+                if (rebindType == null)
+                    foreach (Assembly a in AppDomain.CurrentDomain.GetAssemblies())
+                        if ((rebindType = a.GetType("AnimationMotionRebind", false)) != null) break;
+                if (rebindType == null) { enabled = false; return; }
+                if (Time.unscaledTime >= nextFind) { nextFind = Time.unscaledTime + 3f; rebinds = FindObjectsOfType(rebindType); }
+                bool pos = Time.unscaledTime >= nextPos;
+                if (pos) nextPos = Time.unscaledTime + every;
+                foreach (UnityEngine.Object o in rebinds)
+                {
+                    var rebind = o as Component;
+                    if (rebind == null) continue;
+                    var actor = Get(rebind, "actor") as Component;
+                    if (actor == null || !actor.gameObject.activeInHierarchy) continue;
+                    int id = actor.GetInstanceID();
+                    Vector3 p = actor.transform.position, before;
+                    bool had = last.TryGetValue(id, out before);
+                    last[id] = p;
+                    var rb = actor.GetComponent<Rigidbody2D>();
+                    var animator = rebind.GetComponent<Animator>();
+                    string state = "";
+                    if (animator != null && animator.isActiveAndEnabled)
+                    {
+                        AnimatorStateInfo s = animator.GetCurrentAnimatorStateInfo(0);
+                        var infos = new List<AnimatorClipInfo>();
+                        animator.GetCurrentAnimatorClipInfo(0, infos);
+                        state = " clip=" + (infos.Count > 0 && infos[0].clip != null ? infos[0].clip.name : "-") + " nt=" + s.normalizedTime.ToString("F2");
+                    }
+                    string line = RootMotion.RubPath(actor.transform) + " " + (had ? before.ToString("F2") + "->" : "") + p.ToString("F2") +
+                                  " rbv=" + (rb != null ? rb.velocity.ToString("F1") + " type=" + rb.bodyType + " sim=" + rb.simulated : "none") +
+                                  " enable=" + Get(actor, "enable") + " av=" + Get(actor, "velocity") + " tgt=" + Get(actor, "target") +
+                                  " dir=" + Get(actor, "animationDirection") + " ms=" + Get(actor, "MovementScale") + " msxy=" + Get(actor, "MovementScaleXY") + state +
+                                  " ts=" + Time.timeScale.ToString("F2") + " dt=" + Time.deltaTime.ToString("F3");
+                    if (had && (p - before).sqrMagnitude > 4f && jumps < 300) { jumps++; Debug.Log("RUB_RMJUMP f" + Time.frameCount + " " + line); }
+                    else if (pos) Debug.Log("RUB_RMPOS f" + Time.frameCount + " " + line);
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_RMWATCH failed: " + e.GetType().Name + " " + e.Message);
+                enabled = false;
+            }
         }
     }
 
@@ -641,7 +910,8 @@ namespace RubCompat
     //                             origin, 960x544), with layer, material, shader, keywords; at a slice also the Enemy layer's.
     public class BugsWatch : MonoBehaviour
     {
-        static float playerEvery = -1f, uiAfter = -1f, atX = -1f, atY = -1f;
+        static float playerEvery = -1f, uiAfter = -1f, atX = -1f, atY = -1f, smallEvery = -1f;
+        float nextSmall;
         float nextAt;
         static bool slice;
         static System.Text.RegularExpressions.Regex mats;
@@ -663,9 +933,10 @@ namespace RubCompat
                 float.TryParse(args[at + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out atY);
             }
             slice = RubFlags.Has(args, "-rub-bugs-slice");
+            smallEvery = RubFlags.Number(args, "-rub-bugs-small", -1f);
             string m = RubFlags.Value(args, "-rub-bugs-mats");
             if (m != null) mats = new System.Text.RegularExpressions.Regex(m);
-            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null && atX < 0f) return;
+            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null && atX < 0f && smallEvery <= 0f) return;
             var go = new GameObject("RubBugsWatch");
             DontDestroyOnLoad(go);
             go.AddComponent<BugsWatch>();
@@ -749,6 +1020,11 @@ namespace RubCompat
                     AtDump("at", -1);
                 }
                 if (slice) SliceWatch();
+                if (smallEvery > 0f && Time.unscaledTime >= nextSmall)
+                {
+                    nextSmall = Time.unscaledTime + smallEvery;
+                    SmallDump();
+                }
                 if (nextMats > 0f && Time.unscaledTime >= nextMats)
                 {
                     nextMats = Time.unscaledTime + 20f;
@@ -865,18 +1141,59 @@ namespace RubCompat
             Debug.Log("RUB_WATCH " + tag + ": " + n + " renderers");
         }
 
+        static string UvRange(Sprite s)
+        {
+            Vector2[] uv = s.uv;
+            if (uv == null || uv.Length == 0) return "none";
+            Vector2 lo = uv[0], hi = uv[0];
+            foreach (Vector2 u in uv) { lo = Vector2.Min(lo, u); hi = Vector2.Max(hi, u); }
+            return uv.Length + "v " + lo.ToString("F3") + "-" + hi.ToString("F3");
+        }
+
+        // -rub-bugs-small <s> (bugs (4), [F]): every s seconds, each drawing renderer of any kind whose screen rectangle is
+        // small and flat (8-160 px by 4-48 px, either way round), with its screen rectangle to match a screenshot.
+        static void SmallDump()
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            float sx = 960f / cam.pixelWidth, sy = 544f / cam.pixelHeight;
+            int n = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                if (!r.enabled || !r.isVisible || !r.gameObject.activeInHierarchy || (cam.cullingMask & (1 << r.gameObject.layer)) == 0) continue;
+                Bounds b = r.bounds;
+                Vector3 lo = cam.WorldToScreenPoint(b.min), hi = cam.WorldToScreenPoint(b.max);
+                float w = Mathf.Abs(hi.x - lo.x) * sx, h = Mathf.Abs(hi.y - lo.y) * sy, big = Mathf.Max(w, h), small = Mathf.Min(w, h);
+                if (big < 8f || big > 160f || small < 2f || small > 48f) continue;
+                if (Mathf.Max(lo.x, hi.x) < 0 || Mathf.Min(lo.x, hi.x) > cam.pixelWidth || Mathf.Max(lo.y, hi.y) < 0 || Mathf.Min(lo.y, hi.y) > cam.pixelHeight) continue;
+                var sr = r as SpriteRenderer;
+                var mf = r.GetComponent<MeshFilter>();
+                Debug.Log("RUB_WATCH small " + Path(r.transform) + " " + r.GetType().Name + " layer=" + LayerMask.LayerToName(r.gameObject.layer) + " " + Screen(b) + " " + Mat(r) +
+                          (sr != null ? " sprite=" + (sr.sprite == null ? "null" : sr.sprite.name + "/" + Tex(sr.sprite.texture) + " uv=" + UvRange(sr.sprite)) + " col=" + sr.color : "") +
+                          (mf != null && mf.sharedMesh != null ? " mesh=" + mf.sharedMesh.name + " v" + mf.sharedMesh.vertexCount : "") +
+                          " sort=" + r.sortingLayerName + "/" + r.sortingOrder);
+                if (++n >= 60) break;
+            }
+            Debug.Log("RUB_WATCH small: " + n + " renderers f" + Time.frameCount);
+        }
+
         static void MatsDump()
         {
             int n = 0;
             foreach (Renderer r in FindObjectsOfType<Renderer>())
             {
                 Material m = r.sharedMaterial;
-                if (m == null || !mats.IsMatch(m.name)) continue;
+                var srm = r as SpriteRenderer;
+                Sprite spr = srm != null ? srm.sprite : null;
+                // bugs (4): also by sprite, its texture, or the renderer's path
+                if (m == null || !(mats.IsMatch(m.name) || (spr != null && (mats.IsMatch(spr.name) || (spr.texture != null && mats.IsMatch(spr.texture.name)))) || mats.IsMatch(Path(r.transform)))) continue;
+                if (!r.isVisible) continue;
                 string tex = "";
                 foreach (string p in new[] { "_MainTex", "_Tex", "_MaskTex", "_AlphaTex" })
                     if (m.HasProperty(p)) tex += " " + p + "=" + Tex(m.GetTexture(p));
                 Debug.Log("RUB_WATCH mat " + Path(r.transform) + " en=" + r.enabled + " act=" + r.gameObject.activeInHierarchy + " vis=" + r.isVisible + " layer=" +
                           LayerMask.LayerToName(r.gameObject.layer) + " " + Mat(r) + tex + " kw=" + string.Join(",", m.shaderKeywords) + " sort=" + r.sortingLayerName + "/" + r.sortingOrder +
+                          (spr != null ? " sprite=" + spr.name + " tex=" + Tex(spr.texture) + " rect=" + spr.rect + " trect=" + spr.textureRect + " uv=" + UvRange(spr) + " packed=" + spr.packed + " col=" + srm.color + " draw=" + srm.drawMode + " size=" + srm.size : "") +
                           " " + Screen(r.bounds));
                 if (++n >= 30) break;
             }

@@ -138,7 +138,58 @@ What the player gives up with the defaults: Bloom's glow on the HDR sprites, the
 
 ## Measuring
 
-The console run this asks for is in the log of `work/HANDOFF.md` (CONSOLE REQUEST).
+Console runs are requests in `work/console-queue/`, which `tools/console/runner.py` runs ([console-queue.md](console-queue.md)); not prose CONSOLE REQUESTs in the Log.
+
+### Measurement protocol
+
+The rules every console number follows (speed review #5, work/speed-review.md section 6, each from a trap that cost hours on 20-21 Nov).
+The runner enforces what it can, noted as (runner).
+
+1. **Fight load only.** A frame time counts only under the bot: `-rub-autoplay -rub-god -rub-autoplay-seed 1 -rub-mute -rub-heartbeat 5 -rub-phases`, about 120 s of fight frames per scene, read from `RUB_FRAMES fight` (or `scene`, `ab`). Idle, no-input numbers ranked the work until 15:45 on 21 Nov (Ghost "58 fps" idle against 25.7 fighting). (runner: a `timing` run's load is `fight` or `walk`.)
+2. **A real fight.** The boss within reach (< 10 units) for 80 % of the fight and its HP falling, else the run is invalid: the 19:49 table was taken while bosses walked out of the arena (Beast in reach 38 % of c5-ap2's fight, Nestling 55 %). No RUB_NRE. (runner: fightq checks, per scene.)
+3. **A/B on the same build**, in the same session where the flag switches at run time (`-rub-ab`, the switches below), so both sets get the same fight, boss phases and heat; order A B B A cancels a slow drift. Run-to-run noise was ±1 ms in Beast's B1-B5. Otherwise the variants are runs in one request, which is one build. (runner: one request = one build, its sha256 in the results.)
+4. **Every flag shows it engaged.** A flag's line that says it took effect must be in the log, or the A/B is a null test: the grass-share A/B of 07:34-10:12 measured a feature that never turned on. (runner: the engaged table, and a regex in the request for flags it doesn't know; `-rub-ab` reads each switch back and counts only engaged segments.)
+5. **A Vita3K smoke test before a console fight table**: the module boots on Vita3K, the bot fights each scene, no NRE, the boss in reach, its HP falls. 2D physics off and execution orders 0 were found on Vita3K after 10 hours of console numbers. (runner: a `timing` request names a smoke log newer than its module, and it must pass `runner.py smoke`.)
+6. **No probes in timing runs.** RUB_PROF costs 1.7 us per timed call; census, visible-top, stall dumps, memory probes and screenshots change the frame or the memory. They go in `probe` requests. (runner: refused in `timing`.)
+7. **A slow or collapsing scene gets the triage batch first**, before any theory: `-rub-gpu-mhz 166` (GPU- or CPU-bound), `-rub-threads 10` (which thread), `-rub-render-census 10` (which camera, which renderers). Nestling's collapse took about 4 hours on a texel-read theory and a 25-minute build before the 166 MHz run showed a GPU wait on the Fire shader. One `probe` request; in a MultiRun module, `gpu-mhz=222/166` as an A/B.
+8. One unmuted fight per table (the goal is 60 fps with sound); load times from two runs or not at all.
+
+### More fights per boot (`compat/MultiRun.cs`)
+
+A console run spends about 100 s booting and walking in for about 110 s of fight (37 % of its time; review section 1).
+Two flags put more fight into one boot; they are off unless given.
+
+| Flag | What it does |
+| --- | --- |
+| `-rub-scenes A,B,C [fight s] [cap s]` | From the title (a new game through `ApplicationCore.LoadLevel`, as `-rub-scene`), loads A, lets the bot fight until it has `fight s` seconds of fight frames (120) or `cap s` passed since the load was asked for (300), prints `RUB_FRAMES scene A i=1 (fight-120s) ...` with the fields of `RUB_FRAMES fight`, loads B, and so on; then `RUB_SCENES done` and the run's totals. `RUB_SCENES mem` lines at each load, 10 s after it and at the end (free LPDDR, CDRAM, PHYSCONT, the managed heap, textures, meshes): a scene that leaks shows in the next one's; to check, repeat a scene (A,B,A). |
+| `-rub-ab <change>=<a>/<b>[+...] [every] <s>` | From each scene's first fight frame, switches between set A and set B every s seconds (20), A B B A A B B A, and prints `RUB_FRAMES ab scene=... seg=n set=A|B ... engaged=0|1` per segment and `RUB_FRAMES ab-total ... (sofar)` per set after each segment (fight frames only; the first second after a switch is left out, `-rub-ab-settle`). Each change is read back every 0.5 s; a segment counts once it reads as set (`RUB_AB engaged`). Set A is put back at each scene's end. `game` is the value the change had. |
+
+The run-time switches `-rub-ab` takes (anything else is refused with a `RUB_AB refused` line naming these):
+
+| Change | What it switches | Read back from |
+| --- | --- | --- |
+| `gpu-mhz`, `cpu-mhz`, `xbar-mhz` | The clocks Clock.cs keeps | `Clock.Describe` (the plugin's clocks) |
+| `max-step` | `Time.maximumDeltaTime` (Perf3's `-rub-max-step`) | the same |
+| `fixed-step` | FrameCosts' fixed step: `0.016` (the game's), `<hz>`, `auto` (perf4's FrameCosts) | `Time.fixedDeltaTime`, which TimeScaleManager writes each frame |
+| `blend-check-every` | Perf3's BlendModes transparency check every n frames (re-staggered) | Perf3's field |
+| `lightmask-every` | FrameCosts' light mask camera every n frames | FrameCosts' field |
+| `camera-main` | `cached` or `game` Camera.main | FrameCosts' field |
+| `unitask-idle` | `skip` or `run` UniTask's idle runners | FrameCosts' field |
+| `static-check` | Render's static sprites checked every n frames | Render's field |
+| `physics-mt` | `Physics2D.jobOptions.useMultithreading` | the same |
+| `physics-iter` | `Physics2D.velocityIterations,positionIterations` (perf4's `-rub-physics-iter`) | the same |
+| `vsync-count` | `QualitySettings.vSyncCount` 0-2 (2 is the game's HalfVSync) | the same |
+
+Not switchable, because they act once at a scene load or change objects for good: `-rub-fire`, `-rub-caustics`, `-rub-grass-merge`, `-rub-hide`, `-rub-combustion` (Perf3), `-rub-rt-sizes`, `-rub-rt-half` (render textures are sized when made), `-rub-cull-sprites`, `-rub-animator-cull`, `-rub-gc-scene`, `-rub-static-sprites`, `-rub-grass-share`, `-rub-dark-fold`, `-rub-layout-filter`, `-rub-animator-half` (Render), `-rub-physics-prune`, `-rub-physics-interp`, `-rub-ui-split` (perf4), and the build-time switches.
+These stay one variant per run, in one request.
+
+What an earlier scene leaves behind (Vita3K, RUBI00005, 21 Nov, Beast, Ghost, Beast in one boot): Beast's second load had 14 MB less LPDDR free and 35 more textures than its first, 10 s after the load, even after `Resources.UnloadUnusedAssets` and a GC (`-rub-scenes` does both at each later load; `-rub-scenes-clean off` doesn't). Without them the gap was 26 MB and 38 textures.
+What stays is GhostLevel's boss: `-rub-textures 12 all` after each load lists 9.4 MB of Ghost_Prince_* sheets (Dominate, Bow_Attack1, S_Attack1, H_Attack1_EX1, Suiside, ...) still loaded in the third scene, Beast (the render-texture pool's TempBuffers only swapped). Something outside the level keeps references to them, such as a DontDestroyOnLoad object, a pool or a static field. RubCompat's static caches (Bugs' clip table by id, Perf3's fire twins) don't hold sprites. Probe: work/infra2/tq/2250-infra2-emu-leak.json.
+On the console, which has about 80 MB of LPDDR free in a fight, that is a real share. So:
+- memory numbers come from one boot per scene, never from a `-rub-scenes` sequence;
+- in a sequence, the scene a table is about goes first, or the order is rotated between two runs; the memory-tight scenes (PlagueRoot, the hub) go first or alone;
+- before the first console fight table from sequences, one probe request on the console compares a scene alone with the same scene third (A,B,A), to see whether the leftover changes its frame time. On Vita3K the frame times are too noisy to tell (Beast third was 9 % faster in one run, 68 % slower in the other).
+The fields are reached by reflection, so a switch whose field a module lacks (perf4's `autoStep` before perf4 is merged) reports `:not-taken` and its segments don't count.
 
 ### Fight load (`-rub-autoplay`)
 
