@@ -17,9 +17,9 @@ using UnityEngine.SceneManagement;
 //       last scene the run's totals (RUB_FRAMES run/fight, why=scenes-done) and the player quits. Without -rub-autoplay
 //       every frame after the load counts. Don't give -rub-scene or -rub-quit-after with it (-rub-quit-after only as a
 //       safety cap far beyond the sequence's).
-//       Lines: 'RUB_SCENES load <scene> i=<n>/<count>', 'RUB_SCENES mem <scene> at=load|end ...' (free memory, the
-//       managed heap, the loaded textures and meshes: a scene that leaks shows in the next one's at=load numbers; repeat
-//       a scene, A,B,A, to see it), 'RUB_FRAMES scene <scene> i=<n> (fight-<s>s|cap-<s>s) frames= ... over33%=' (the
+//       Lines: 'RUB_SCENES load <scene> i=<n>/<count>', 'RUB_SCENES mem <scene> at=load|load+10s|end ...' (free memory,
+//       the managed heap, the loaded textures and meshes: a scene that leaks shows in the next one's numbers; repeat a
+//       scene, A,B,A, and compare its two load+10s lines), 'RUB_FRAMES scene <scene> i=<n> (fight-<s>s|cap-<s>s) frames= ... over33%=' (the
 //       fight frames, the same fields as RUB_FRAMES fight), and 'RUB_SCENES done'.
 //   -rub-ab <change>=<a>/<b>[+<change>=<a>/<b>...] [every] [s]
 //       in-session A/B: from the first fight frame of each scene, alternate set A and set B every s seconds (default 20) in
@@ -359,6 +359,7 @@ namespace RubCompat
                 waitingForLoad = false;
                 BeginScene(scene.name);
                 Memory("load");
+                memoryAt = Time.realtimeSinceStartup + 10f;  // and once the load has settled (the old level's unload, the GC)
             }
             else if (scene.name != current)
             {
@@ -402,6 +403,11 @@ namespace RubCompat
                 return;
             }
             if (current == null || loadedAt < 0f || waitingForLoad) return;
+            if (memoryAt > 0f && now >= memoryAt)
+            {
+                memoryAt = -1f;
+                Memory("load+10s");
+            }
             bool fight = !autoplay || Autoplay.InFight;
             if (fight)
             {
@@ -421,7 +427,7 @@ namespace RubCompat
             }
         }
 
-        float titleSince = -1f;
+        float titleSince = -1f, memoryAt = -1f;
 
         void Next(float now)
         {
