@@ -383,6 +383,8 @@ COMPAT_SOURCES = [
             'Threads',
             # perf3: the fights' frame, round 3 (-rub-fire, -rub-grass-merge, -rub-blend-check-every, probes; docs/performance.md).
             'Perf3',
+            # perf4: the fights' frame under fight load, round 4 (-rub-physics-prune, -rub-physics-iter, probes; docs/performance.md).
+            'Perf4',
             # rubinite-autoplay: -rub-autoplay (a scripted fight on the native pad), -rub-god, frame-time percentiles.
             'Autoplay',
             # rubinite-bugs: root motion for the Avatar-less Animators, probes for the playtest bugs (rewriter/Bugs.cs).
@@ -411,7 +413,7 @@ COMPAT_MODULES = [
 ]
 REWRITER_SOURCES = [
     HERE / 'DowngradeAssemblies.cs',
-    *(HERE / 'rewriter' / f'{name}.cs' for name in ('Redirect', 'Runtime', 'Patches', 'Stack', 'Perf', 'GenericFields', 'Fonts', 'Locks', 'MainMem', 'Input', 'Perf3', 'Autoplay', 'Bugs')),  # rubinite-bugs: Bugs
+    *(HERE / 'rewriter' / f'{name}.cs' for name in ('Redirect', 'Runtime', 'Patches', 'Stack', 'Perf', 'GenericFields', 'Fonts', 'Locks', 'MainMem', 'Input', 'Perf3', 'Perf4', 'Autoplay', 'Bugs')),  # rubinite-bugs: Bugs
 ]
 # Every .cs file in these folders belongs to one of the lists.
 PART_FOLDERS = {HERE / 'compat': COMPAT_SOURCES, HERE / 'rewriter': REWRITER_SOURCES}

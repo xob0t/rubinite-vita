@@ -131,6 +131,7 @@ partial class DowngradeAssemblies
         new Pass("perf", Scope.All, CacheCameraMain),
         new Pass("perf", Scope.Game, SwitchRenderTextureSizes),
         new Pass("perf", Scope.Game, RouteFixedStep),
+        new Pass("perf4", Scope.Game, ScaleStepCounters),  // perf4 (rewriter/Perf4.cs): step-counted windows keep their game time
         new Pass("perf", Scope.Game, RouteSpriteCulling),
         new Pass("perf", Scope.Game, StoredSpriteRects),  // memperf
         new Pass("perf", Scope.All, SkipIdleUniTaskRunners),  // memperf
