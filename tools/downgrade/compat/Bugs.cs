@@ -904,7 +904,8 @@ namespace RubCompat
     //                             origin, 960x544), with layer, material, shader, keywords; at a slice also the Enemy layer's.
     public class BugsWatch : MonoBehaviour
     {
-        static float playerEvery = -1f, uiAfter = -1f, atX = -1f, atY = -1f;
+        static float playerEvery = -1f, uiAfter = -1f, atX = -1f, atY = -1f, smallEvery = -1f;
+        float nextSmall;
         float nextAt;
         static bool slice;
         static System.Text.RegularExpressions.Regex mats;
@@ -926,9 +927,10 @@ namespace RubCompat
                 float.TryParse(args[at + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out atY);
             }
             slice = RubFlags.Has(args, "-rub-bugs-slice");
+            smallEvery = RubFlags.Number(args, "-rub-bugs-small", -1f);
             string m = RubFlags.Value(args, "-rub-bugs-mats");
             if (m != null) mats = new System.Text.RegularExpressions.Regex(m);
-            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null && atX < 0f) return;
+            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null && atX < 0f && smallEvery <= 0f) return;
             var go = new GameObject("RubBugsWatch");
             DontDestroyOnLoad(go);
             go.AddComponent<BugsWatch>();
@@ -1012,6 +1014,11 @@ namespace RubCompat
                     AtDump("at", -1);
                 }
                 if (slice) SliceWatch();
+                if (smallEvery > 0f && Time.unscaledTime >= nextSmall)
+                {
+                    nextSmall = Time.unscaledTime + smallEvery;
+                    SmallDump();
+                }
                 if (nextMats > 0f && Time.unscaledTime >= nextMats)
                 {
                     nextMats = Time.unscaledTime + 20f;
@@ -1135,6 +1142,33 @@ namespace RubCompat
             Vector2 lo = uv[0], hi = uv[0];
             foreach (Vector2 u in uv) { lo = Vector2.Min(lo, u); hi = Vector2.Max(hi, u); }
             return uv.Length + "v " + lo.ToString("F3") + "-" + hi.ToString("F3");
+        }
+
+        // -rub-bugs-small <s> (bugs (4), [F]): every s seconds, each drawing renderer of any kind whose screen rectangle is
+        // small and flat (8-160 px by 4-48 px, either way round), with its screen rectangle to match a screenshot.
+        static void SmallDump()
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            float sx = 960f / cam.pixelWidth, sy = 544f / cam.pixelHeight;
+            int n = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                if (!r.enabled || !r.isVisible || !r.gameObject.activeInHierarchy || (cam.cullingMask & (1 << r.gameObject.layer)) == 0) continue;
+                Bounds b = r.bounds;
+                Vector3 lo = cam.WorldToScreenPoint(b.min), hi = cam.WorldToScreenPoint(b.max);
+                float w = Mathf.Abs(hi.x - lo.x) * sx, h = Mathf.Abs(hi.y - lo.y) * sy, big = Mathf.Max(w, h), small = Mathf.Min(w, h);
+                if (big < 8f || big > 160f || small < 2f || small > 48f) continue;
+                if (Mathf.Max(lo.x, hi.x) < 0 || Mathf.Min(lo.x, hi.x) > cam.pixelWidth || Mathf.Max(lo.y, hi.y) < 0 || Mathf.Min(lo.y, hi.y) > cam.pixelHeight) continue;
+                var sr = r as SpriteRenderer;
+                var mf = r.GetComponent<MeshFilter>();
+                Debug.Log("RUB_WATCH small " + Path(r.transform) + " " + r.GetType().Name + " layer=" + LayerMask.LayerToName(r.gameObject.layer) + " " + Screen(b) + " " + Mat(r) +
+                          (sr != null ? " sprite=" + (sr.sprite == null ? "null" : sr.sprite.name + "/" + Tex(sr.sprite.texture) + " uv=" + UvRange(sr.sprite)) + " col=" + sr.color : "") +
+                          (mf != null && mf.sharedMesh != null ? " mesh=" + mf.sharedMesh.name + " v" + mf.sharedMesh.vertexCount : "") +
+                          " sort=" + r.sortingLayerName + "/" + r.sortingOrder);
+                if (++n >= 60) break;
+            }
+            Debug.Log("RUB_WATCH small: " + n + " renderers f" + Time.frameCount);
         }
 
         static void MatsDump()
