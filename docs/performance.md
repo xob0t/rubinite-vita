@@ -182,6 +182,13 @@ The run-time switches `-rub-ab` takes (anything else is refused with a `RUB_AB r
 
 Not switchable, because they act once at a scene load or change objects for good: `-rub-fire`, `-rub-caustics`, `-rub-grass-merge`, `-rub-hide`, `-rub-combustion` (Perf3), `-rub-rt-sizes`, `-rub-rt-half` (render textures are sized when made), `-rub-cull-sprites`, `-rub-animator-cull`, `-rub-gc-scene`, `-rub-static-sprites`, `-rub-grass-share`, `-rub-dark-fold`, `-rub-layout-filter`, `-rub-animator-half` (Render), `-rub-physics-prune`, `-rub-physics-interp`, `-rub-ui-split` (perf4), and the build-time switches.
 These stay one variant per run, in one request.
+
+What an earlier scene leaves behind (Vita3K, RUBI00005, 21 Nov, Beast, Ghost, Beast in one boot): Beast's second load had 14 MB less LPDDR free and 35 more textures than its first, 10 s after the load, even after `Resources.UnloadUnusedAssets` and a GC (`-rub-scenes` does both at each later load; `-rub-scenes-clean off` doesn't). Without them the gap was 26 MB and 38 textures.
+What stays is GhostLevel's boss: `-rub-textures 12 all` after each load lists 9.4 MB of Ghost_Prince_* sheets (Dominate, Bow_Attack1, S_Attack1, H_Attack1_EX1, Suiside, ...) still loaded in the third scene, Beast (the render-texture pool's TempBuffers only swapped). Something outside the level keeps references to them, such as a DontDestroyOnLoad object, a pool or a static field. RubCompat's static caches (Bugs' clip table by id, Perf3's fire twins) don't hold sprites. Probe: work/infra2/tq/2250-infra2-emu-leak.json.
+On the console, which has about 80 MB of LPDDR free in a fight, that is a real share. So:
+- memory numbers come from one boot per scene, never from a `-rub-scenes` sequence;
+- in a sequence, the scene a table is about goes first, or the order is rotated between two runs; the memory-tight scenes (PlagueRoot, the hub) go first or alone;
+- before the first console fight table from sequences, one probe request on the console compares a scene alone with the same scene third (A,B,A), to see whether the leftover changes its frame time. On Vita3K the frame times are too noisy to tell (Beast third was 9 % faster in one run, 68 % slower in the other).
 The fields are reached by reflection, so a switch whose field a module lacks (perf4's `autoStep` before perf4 is merged) reports `:not-taken` and its segments don't count.
 
 ### Fight load (`-rub-autoplay`)
