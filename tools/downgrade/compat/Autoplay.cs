@@ -1141,7 +1141,7 @@ namespace RubCompat
                     stick = moveDir;
                     break;
                 case Move.Critical:
-                    if (distance > critRange - 0.4f && rangeTime > 1.5f)  // guarded: the marks need it in reach
+                    if (distance > critRange - 0.4f && Active(Get(target, "shield")))  // guarded: the marks need it in reach
                     {
                         stick = toward;
                         break;
@@ -1158,11 +1158,10 @@ namespace RubCompat
         {
             Move previous = move;
             double r = rng.NextDouble();
-            // 3 s of attacks in reach that did nothing (a guard: Nestling's shield takes only a marked Critical, which
-            // drives it into the hurt walls): Focus and Critical in turn; each guarded Critical gives back 1.5 s, so
-            // combos come back after two if nothing changed. Far away (PlagueRoot's snakes) it isn't a guard.
-            bool guarded = rangeTime > 3f && !careful;
-            if (previous == Move.Critical && rangeTime > 3f) rangeTime -= 1.5f;
+            // A raised shield (NestlingCore.shield: only a marked Critical moves it, into the hurt walls): Focus and
+            // Critical in turn while it's up. Not 'no damage lately' in general: at Vita3K's 8 fps combos miss for
+            // seconds, and that starved the attacks everywhere (PlagueRoot, Witch).
+            bool guarded = !careful && Active(Get(target, "shield"));
             if (previous == Move.Aim) move = careful && (targetMarks == 0 || distance > critRange) ? Move.Combo : Move.Critical;  // the marks aiming gave, spent
             else if (guarded) move = Move.Aim;
             else if (careful) move = targetMarks == 0 && r < 0.45 ? Move.Aim : r < 0.9 ? Move.Combo : Move.Reposition;
