@@ -49,6 +49,10 @@ using UnityEngine.SceneManagement;
 //                         state, root motion, timeScale and deltaTime, and the
 //                         app quits. So does an exception or RUB_NRE once armed, and a fight that never starts in
 //                         secs + 150 s. 'RUB_SMOKE PASS' after secs of fight. tools/console/smoke.sh runs several.
+// -rub-autoplay-walk-in   fight and monkey walk to the fight's sensor instead of the default warp: once the level's
+//                         walk-in cutscene hands her back, the player is put inside the sensor that starts the
+//                         fight ('RUB_AUTOPLAY warp <from> -> <to> <sensor>'), so the boss's cutscene and the fight
+//                         start within seconds. The first Fight line says how long after the scene load it came.
 // -rub-autoplay-seed <n>  the schedule's seed (default 1): same seed, same sequence of decisions.
 // -rub-god                so a long run stays in the fight (checked 10 times a second, by reflection): the level's own
 //                         'can die' switch is off (LevelManager.enableDead's GameObject, which the game turns off in
@@ -94,7 +98,7 @@ namespace RubCompat
         enum Mode { Fight, Walk, Tutorial, Monkey }
 
         internal static bool InFight;    // fighting a live target now (FrameStats' fight frames)
-        static bool active, god, win, careful, smoke;
+        static bool active, god, win, careful, smoke, warpOn;
         static float smokeSecs = 90f, smokeSpeed = 60f;
         static Mode mode;
         static int buttons;              // the bot's buttons this frame, bit n = JoystickButton0 + n
@@ -114,6 +118,7 @@ namespace RubCompat
             smokeSpeed = RubFlags.Number(args, "-rub-smoke-speed", 60f);
             if (smoke) Application.logMessageReceived += SmokeLog;
             win = RubFlags.Has(args, "-rub-autoplay-win") || pattern == "win";
+            warpOn = (mode == Mode.Fight || mode == Mode.Monkey) && !RubFlags.Has(args, "-rub-autoplay-walk-in");
             careful = win || mode == Mode.Tutorial;
             bool godAsked = RubFlags.Has(args, "-rub-god");
             god = godAsked && !win && mode != Mode.Tutorial;
@@ -124,7 +129,7 @@ namespace RubCompat
             bot = go.AddComponent<Autoplay>();
             bot.rng = new System.Random(seed);
             Debug.Log("RUB_AUTOPLAY start pattern=" + mode.ToString().ToLowerInvariant() + " win=" + (win ? 1 : 0) + " seed=" + seed + " god=" + (god ? 1 : 0) +
-                      (smoke ? " smoke=" + smokeSecs + "s speed=" + smokeSpeed : "") +
+                      (smoke ? " smoke=" + smokeSecs + "s speed=" + smokeSpeed : "") + " warp=" + (warpOn ? 1 : 0) +
                       (godAsked && !god ? " (-rub-god ignored: " + (win ? "-rub-autoplay-win" : "tutorial") + ")" : "") +
                       (pattern != "fight" && pattern != "walk" && pattern != "tutorial" && pattern != "win" && pattern != "monkey" ? " (unknown pattern '" + pattern + "': fight)" : ""));
         }
@@ -366,7 +371,9 @@ namespace RubCompat
             if (next != phase)
             {
                 Debug.Log("RUB_AUTOPLAY phase " + phase + " -> " + next + " at " + T() + " scene=" + sceneName +
-                          (next == Phase.Fight ? " target=" + targetName + " hp=" + targetHP.ToString("F0") : ""));
+                          (next == Phase.Fight ? " target=" + targetName + " hp=" + targetHP.ToString("F0") : "") +
+                          (next == Phase.Fight && !firstFightLogged ? " first fight " + (now - sceneSince).ToString("F1") + " s after the scene load" : ""));
+                if (next == Phase.Fight) firstFightLogged = true;
                 if (next == Phase.Hub) Debug.Log("RUB_AUTOPLAY tutorial reached the hub (" + HubScene + ") at " + T());
                 phase = next;
                 phaseSince = now;
@@ -431,8 +438,12 @@ namespace RubCompat
             if (scene != sceneName)
             {
                 sceneName = scene;
-                triggersLogged = false;  // the next scene's sensors
-                sensors.Clear();
+                sceneSince = now;
+                firstFightLogged = false;
+                triggersLogged = false;  // the next scene's sensors (a -rub-scenes sequence: round 1 kept the first
+                sensors.Clear();         // scene's, and walked Ghost into a wall instead of to its sensor)
+                nextExploreLog = 0f;
+                warped.Clear();
                 tutorial = null;
                 nextTutorialScan = 0f;
                 tutorialEnded = tutorialEndLogged = false;
@@ -506,6 +517,7 @@ namespace RubCompat
                     Vector2 goal;
                     if (ExploreGoal(out goal)) SteerTo(goal, null);
                     else Sweep();
+                    Warp();
                 }
                 if (target != null) ReadTarget(attr);
                 ReadBoss();
@@ -853,12 +865,14 @@ namespace RubCompat
         bool ExploreGoal(out Vector2 goal)
         {
             Vector2 at = player.transform.position;
+            goalSensor = null;
             for (int i = 0; i < sensors.Count; i++)
             {
                 Collider2D c = sensors[i];
                 if (c == null || !c.isActiveAndEnabled) continue;
                 if (c.OverlapPoint(at) || c.bounds.Contains(new Vector3(at.x, at.y, c.bounds.center.z))) continue;  // inside: next
                 goal = c.bounds.center;
+                goalSensor = c;
                 SetGoal("sensor " + (c.transform.parent == null ? "" : c.transform.parent.name + "/") + c.name);
                 return true;
             }
@@ -877,6 +891,55 @@ namespace RubCompat
             goal = at;
             SetGoal("sweep");
             return false;
+        }
+
+        // Fight load (fight, monkey; not with -rub-autoplay-walk-in): once the walk-in cutscene hands her back, straight
+        // into the sensor that starts the fight (Ghost's KnightAppearCutscene, Queen's, PlagueRoot's), at a spot in it
+        // no solid collider covers: the walk took minutes of console time (Ghost: 60 % of a run, or forever).
+        Collider2D goalSensor;
+        readonly List<int> warped = new List<int>();
+        float sceneSince;
+        bool firstFightLogged;
+
+        void Warp()
+        {
+            if (!warpOn || goalSensor == null || phase != Phase.Explore || now - phaseSince < 0.5f || cutscene || !canMove) return;
+            int id = goalSensor.GetInstanceID();
+            if (warped.Contains(id)) return;
+            warped.Add(id);
+            Vector2 from = player.transform.position;
+            Bounds b = goalSensor.bounds;
+            Vector2 to = b.center;
+            bool found = false;
+            // the centre, then towards her along the line, then a grid over the sensor
+            for (int k = 0; k <= 10 && !found; k++)
+            {
+                Vector2 p = Vector2.Lerp(b.center, from, k * 0.08f);
+                if (goalSensor.OverlapPoint(p) && Clear(p)) { to = p; found = true; }
+            }
+            for (int i = 1; i < 6 && !found; i++)
+                for (int j = 1; j < 6 && !found; j++)
+                {
+                    var p = new Vector2(b.min.x + b.size.x * i / 6f, b.min.y + b.size.y * j / 6f);
+                    if (goalSensor.OverlapPoint(p) && Clear(p)) { to = p; found = true; }
+                }
+            var body = player.GetComponent<Rigidbody2D>();
+            if (body != null) body.position = to;
+            player.transform.position = new Vector3(to.x, to.y, player.transform.position.z);
+            Debug.Log("RUB_AUTOPLAY warp " + from.ToString("F1") + " -> " + to.ToString("F1") + " " + Hierarchy.Full(goalSensor.transform) +
+                      (found ? "" : " (no clear spot: its centre)") + " at " + T() + ", " + (now - sceneSince).ToString("F1") + " s after the scene load");
+        }
+
+        // No solid collider (not hers, not a trigger) within 0.35 units of p.
+        bool Clear(Vector2 p)
+        {
+            foreach (Collider2D c in Physics2D.OverlapCircleAll(p, 0.35f))
+            {
+                if (c == null || c.isTrigger || c.transform.IsChildOf(player.transform)) continue;
+                if (c.attachedRigidbody != null && c.attachedRigidbody.transform.IsChildOf(player.transform)) continue;
+                return false;
+            }
+            return true;
         }
 
         void SetGoal(string name)
