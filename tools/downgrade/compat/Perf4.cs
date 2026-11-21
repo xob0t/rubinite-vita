@@ -32,6 +32,10 @@ using UnityEngine.SceneManagement;
 //                            trigger pair, every step). Looked at over every collider loaded (scenes, inactive ones and
 //                            prefabs in memory) 1 s and 4 s after each scene load, then every 10 s; a pair once needed is
 //                            put back. Pairs the game itself turns off stay off. Logs RUB_PERF4 prune lines.
+//   -rub-physics-interp off|game  off: no Rigidbody2D interpolates (PlagueRoot's 22 segments, the player), so
+//                            PreUpdate.Physics2DUpdate (0.6-1.4 ms a frame in the fights) has no poses to blend. With
+//                            -rub-fixed-step auto the step is about a frame, so a body moves once a frame anyway; at the
+//                            game's step a body would move twice on every 24th frame at 60 fps. Same timer as the prune.
 //   -rub-physics-iter v,p    Physics2D.velocityIterations, positionIterations (the game's 8,3): the solver's cost per
 //                            contact.
 //   -rub-physics-mt-jobs n   With -rub-physics-mt on (Threads.cs): the job options' per-job counts set to n (Unity's
@@ -55,7 +59,7 @@ namespace RubCompat
     public static class Perf4
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
-        static bool installed, prune;
+        static bool installed, prune, noInterp;
         internal static bool uiSplit;
         internal static float uiShare = 0.3f;
         static float uiEvery, nextUi = float.MaxValue;
@@ -70,6 +74,7 @@ namespace RubCompat
             prune = RubFlags.Value(args, "-rub-physics-prune", "off", "off") == "on";
             uiSplit = RubFlags.Value(args, "-rub-ui-split", "off", "off") == "on";
             uiEvery = RubFlags.Number(args, "-rub-ui-dirty", 0f);
+            noInterp = RubFlags.Value(args, "-rub-physics-interp", "game", "game") == "off";
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -87,11 +92,11 @@ namespace RubCompat
             }
             int jobs = RubFlags.Int(args, "-rub-physics-mt-jobs", 0);
             if (jobs > 0) Jobs(jobs);
-            Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+            Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
-            if (!prune && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
+            if (!prune && !noInterp && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
             if (uiEvery > 0f) nextUi = uiEvery;
             if (physicsEvery > 0f) nextPhysics = physicsEvery;
             if (animEvery > 0f) nextAnim = animEvery;
@@ -121,7 +126,7 @@ namespace RubCompat
 
         static void SceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            if (!prune) return;
+            if (!prune && !noInterp) return;
             float now = Time.realtimeSinceStartup;
             pruneAt.Add(now + 1f);
             pruneAt.Add(now + 4f);
@@ -141,7 +146,7 @@ namespace RubCompat
                 steps[Mathf.Clamp(n, 0, steps.Length - 1)]++;
             }
             lastFixedTime = ft;
-            if (prune)
+            if (prune || noInterp)
             {
                 bool due = now >= nextPrune;
                 for (int i = pruneAt.Count - 1; i >= 0; i--)
@@ -153,7 +158,8 @@ namespace RubCompat
                 if (due)
                 {
                     if (now >= nextPrune) nextPrune = now + 10f;
-                    Prune();
+                    if (prune) Prune();
+                    if (noInterp) NoInterpolation();
                 }
             }
             if (Time.frameCount == movedFrame) StaticMoved();
@@ -294,6 +300,22 @@ namespace RubCompat
                 }
             if (cutNow + back > 0)
                 Debug.Log("RUB_PERF4 prune: " + colliders + " colliders, " + cutNow + " layer pairs cut, " + back + " put back, " + kept + " kept:" + line);
+        }
+
+        // -rub-physics-interp off: every loaded Rigidbody2D (inactive ones and the DontDestroyOnLoad player too)
+        static int interpOff;
+
+        static void NoInterpolation()
+        {
+            int n = 0;
+            foreach (Rigidbody2D b in Resources.FindObjectsOfTypeAll<Rigidbody2D>())
+            {
+                if (b == null || !b.gameObject.scene.IsValid() || b.interpolation == RigidbodyInterpolation2D.None) continue;
+                b.interpolation = RigidbodyInterpolation2D.None;
+                n++;
+            }
+            interpOff += n;
+            if (n > 0) Debug.Log("RUB_PERF4 interpolation off on " + n + " bodies (" + interpOff + " in all)");
         }
 
         static string Name(int layer)
