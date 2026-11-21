@@ -52,6 +52,7 @@ from typing import NamedTuple
 
 import exec_order
 import progress
+import stages  # infra3: which stage each source feeds, the build snapshot, the build record
 from asset_rules import (
     COMPAT_GUID,
     audio_overlay,
@@ -1428,6 +1429,7 @@ def native_plugins(output: Path):
         script = HERE / 'native' / name / 'build.py'
         progress.run(f'Native plugin {name}', [sys.executable, script], ARTIFACTS / 'tools' / f'native-{name}.log')
         for file in files:
+            (folder / file).unlink(missing_ok=True)  # not through a hard link into another build (infra3)
             shutil.copy2(WORK / 'native' / name / file, folder / file)
     log(f'Native plugins in {folder}: {", ".join(f for files in NATIVE_PLUGINS.values() for f in files)}')
 
@@ -1446,6 +1448,7 @@ def boot_config(output: Path):
     jobs = build_switches('vita', ('player',))['RUB_GFX_JOBS'] == 'on'
     if jobs:
         lines.insert(0, 'gfx-enable-gfx-jobs=1')
+    path.unlink()  # a new file, not through a hard link into another build (infra3)
     path.write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
     log(f'Graphics jobs {"on" if jobs else "off"} in {path}')
 
@@ -1601,7 +1604,7 @@ def vita_app_files(build: Path):
     yield 'eboot.bin', bytes(player)
     with progress.step('Making the LiveArea art'):  # the store images, fetched once, and the PNGs
         art = livearea.generate()
-    skip = {'SymbolFiles', 'configuration.psp2path'}
+    skip = {'SymbolFiles', 'configuration.psp2path', stages.RECORD}  # the record: for code-only builds (stages.py)
     for path in sorted(build.rglob('*')):
         relative = path.relative_to(build)
         if path.is_dir() or relative.parts[0] in skip or path.suffix in ('.self', '.bat', '.part'):
@@ -1744,6 +1747,12 @@ def main():
     )
     parser.add_argument('--development', action='store_true', help="build: Unity's development player")
     parser.add_argument(
+        '--out',
+        type=Path,
+        help="build, package: the builder's PS Vita build folder (not --unity), instead of builds/rub-<version>-vita "
+        '(tools/console/snapshot_build.py --out); the VPK goes beside it',
+    )
+    parser.add_argument(
         '--force', action='store_true', help='quickcode: go on when the serialized types changed (see quick_code)'
     )
     parser.add_argument(
@@ -1759,12 +1768,15 @@ def main():
         for option, given, stages in (
             ('--scenes', args.scenes, ('build',)),
             ('--development', args.development, ('build',)),
+            ('--out', args.out, ('build', 'package')),
             ('--force', args.force, ('quickcode',)),
             ('--unity', args.unity, ('build', 'package')),
             ('--backend il2cpp', args.backend == 'il2cpp', ('build',)),
         )
         if given and args.stage not in stages
     ]
+    if args.out and (args.unity or args.platform != 'vita'):
+        ignored.append("--out (the builder's PS Vita build only)")
     if args.backend == 'il2cpp' and args.platform == 'vita':
         ignored.append('--backend il2cpp (the PS Vita build is IL2CPP only)')
     if args.platform == 'windows' and args.stage in ('package', 'quickcode'):
@@ -1773,7 +1785,12 @@ def main():
         parser.error(f'{args.stage} does not take {", ".join(ignored)}')
     # rubinite-infra: a linked git worktree (tools/worktree.py) shares work/, builds/ and artifacts/ with the main
     # checkout, so its unmerged tools would write the shared assemblies, project and build (docs/worktrees.md).
-    if (HERE.parents[1] / '.git').is_file() and os.environ.get('RUB_WORKTREE_PIPELINE') != '1':
+    # infra3: but a build snapshot runs: a clean checkout of one commit that tools/console/snapshot_build.py made and
+    # marked (stages.snapshot_commit stops on a marker that doesn't hold).
+    snapshot = stages.snapshot_commit()
+    if snapshot:
+        log(f'Build snapshot of {snapshot} in {HERE.parents[1]}')
+    elif (HERE.parents[1] / '.git').is_file() and os.environ.get('RUB_WORKTREE_PIPELINE') != '1':
         sys.exit(
             f'pipeline.py {args.stage}: {HERE.parents[1]} is a linked worktree, whose work/ and builds/ are the main '
             "checkout's. Make a private test module (tools/console/testmodule.py); the build owner runs the "
@@ -1806,7 +1823,7 @@ def main():
         sys.path.insert(0, str(HERE.parent / 'builder'))
         import make
 
-        make.make(build_folder('vita', version=args.version))
+        make.make(args.out or build_folder('vita', version=args.version))
     elif args.stage == 'build':
         output = build_folder(args.platform, args.backend, bool(args.scenes), args.version, unity=args.unity)
         player = output if args.platform == 'vita' else output / 'Rubinite.exe'
@@ -1817,7 +1834,7 @@ def main():
             # by an older build would let it sign in to Steam if the real wrapper came back.
             (output / 'steam_appid.txt').unlink(missing_ok=True)
     if args.stage == 'package':
-        package_vita(build_folder('vita', version=args.version, unity=args.unity))
+        package_vita(args.out or build_folder('vita', version=args.version, unity=args.unity))
     if args.stage == 'quickcode':
         quick_code(args.version, args.game, args.force)
 

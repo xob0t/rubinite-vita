@@ -154,6 +154,7 @@ partial class DowngradeAssemblies
         new Pass("input", Scope.Game, NoKeyboardMode),  // input: no keyboard/mouse mode on the PS Vita
         new Pass("bugs", Scope.Game, RouteRootMotion),  // rubinite-bugs (rewriter/Bugs.cs): root motion for Avatar-less Animators
         new Pass("bugs", Scope.All, TimelineStandInsNotMixers),  // rubinite-bugs (3): Timeline's weight processor skips the offset stand-ins
+        new Pass("bugs", Scope.Game, RouteRootMotionPhysics),  // rubinite-bugs (4): root motion rescaled to the timeScale of the physics step
         new Pass("autoplay", Scope.All, AutoplayPad),  // rubinite-autoplay (rewriter/Autoplay.cs): the bot presses the native pad
     };
 

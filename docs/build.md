@@ -194,6 +194,48 @@ Without a lock, `pipeline.py` stops if another run holds one, and warns otherwis
 
 For a code change (the rewriter or RubCompat) to the builder's build, `tools/builder/il2cpp.py` rebuilds just the code module, after `pipeline.py code` and `project`; a whole `build` also writes the data again.
 `quickcode` does the same for the editor's build: [vita.md](vita.md#code-changes-without-a-full-build) describes it and what it refuses.
+For the builder's build, [snapshot builds](#snapshot-builds) do a code-only build from a commit and check first that it is enough.
+
+The builder's `build` makes the code module on a thread while it writes the data files, since neither reads the other's output.
+The one value the module takes from the data is `g_PSP2FileCount`, the number of data files.
+The thread takes the number the folder's last build recorded, and the module is built again if the data ends up with another number.
+`tools/builder/make.py --serial` builds them one after the other.
+A full `build` also removes the data files an older build left in the folder and this one didn't write, such as an old stream file or a class library's resources from an older module, so a reused folder ends up like a new one.
+The builder resolves the junctions in its work and project paths, and IL2CPP gets canonical paths too, because the shader-program, UI-sprite and C++ object caches key on them: a worktree or snapshot then shares the main checkout's caches instead of compiling everything again.
+
+### Snapshot builds
+
+`tools/console/snapshot_build.py` builds one commit from a checkout of its own, so that edits made anywhere during the build can't reach it:
+
+```powershell
+uv run tools/console/snapshot_build.py --commit vita-port                        # code, link, project, build, package
+uv run tools/console/snapshot_build.py --commit vita-port --code-only            # code, link, code module, package
+uv run tools/console/snapshot_build.py --commit vita-port --code-only --check-only   # only says whether it may
+uv run tools/console/snapshot_build.py --commit <sha> --out C:\rubinite-vita-build\out-x   # into another folder
+uv run tools/console/snapshot_build.py --compare <build folder> <build folder>   # file lists and hashes
+```
+
+The script resolves the commit once, at the start.
+It checks the commit out into `C:\rubinite-vita-build\snap` (`git worktree add --detach`, later `git checkout --detach`), a path of 26 characters, with junctions to the main checkout's `work/`, `builds/`, `artifacts/` and `tools/external` as [worktrees](worktrees.md) have.
+The name holds `rubinite-vita`, so `work/bin/throttle.ps1` takes the build's processes too.
+The script marks the tree as a build snapshot (`tools/downgrade/stages.py`), and `pipeline.py` runs there only while the marker, `RUB_BUILD_SNAPSHOT`, the tree's commit and its clean state all agree.
+In any other linked worktree, `pipeline.py` still stops.
+The script holds `vita-build` for the whole run, taking it itself if needed, and posts a line in the HANDOFF Log when it starts and when it ends or fails.
+Each stage writes its output to `work/snapshot/<time>-<commit>/<stage>.out`, and the stage times go to `times.json` there.
+
+Every builder build writes two files into its build folder:
+- `build-info.txt` names the commits of its data and of its code (`+dirty` for a checkout with local edits). It is in the VPK as `app0:build-info.txt`.
+- `build-record.json` holds what a code-only build checks against: the data's commit, the serialized layout of its assemblies, the project's and the builder's switches, and the number of data files. It is left out of the VPK.
+
+`--code-only` rebuilds the code module, the native plugins and `boot.config` over the folder's data, then packages.
+It refuses in two cases:
+- A file that differs between the data's commit and the new one feeds the data. `stages.FILE_STAGES` says which stage each file feeds. In `pipeline.py` and `common.py` the script compares each top-level definition separately, against `stages.MIXED_CODE_SIDE`.
+- `make.py --code-only` finds new or missing assemblies, other serialized types or startup methods (the `quickcode` check), or other project or build switches.
+
+A folder built before the records has no `build-record.json`: pass the data's commit with `--data-commit`.
+`--assume-code <path>` counts one file as code after you've read its diff; the line in the Log and the record say so.
+`--out` builds into another folder.
+For `--code-only`, a folder that doesn't exist yet starts as a copy of `--base` (`builds/` by default): hard links, except for real copies of the files a code-only build writes, so the base build doesn't change.
 
 ### Build switches
 
@@ -232,7 +274,8 @@ Two builds of the same tree aim to give the same files.
 `pipeline.reproducible_assembly` sets the time stamp, module ID and GUID of the assemblies the pipeline compiles, since the .NET Framework's `csc` has no `/deterministic`.
 `pipeline.reproducible_player_data` sorts the lists the editor writes in another order on each build in `globalgamemanagers`, and derives its build GUID from the content; the `[RuntimeInitializeOnLoadMethod]` methods then run in a fixed order, RubCompat's first.
 `asset_rules.product_guid` fixes the project's `productGUID`, and `package` gives every file in the VPK the same date and attributes.
-This repository has no tool that compares two builds.
+`tools/console/snapshot_build.py --compare` compares two build folders file by file.
+The code module is never the same twice, since psp2ld links the objects in the order they finish compiling, so the script compares its sections, imports, exports and symbols instead (`il2cpp.compare`).
 
 ## 3. Install the PS Vita app
 
