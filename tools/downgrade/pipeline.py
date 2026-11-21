@@ -358,6 +358,8 @@ COMPAT_SOURCES = [
             'Prof',
             'Gc',
             'Phases',
+            # timing: game time against the process and real-time clocks in each heartbeat.
+            'GameSpeed',
             'TextCore',
             'Unity6',
             # FMOD Studio on Unity's audio (docs/audio.md): FMOD for Unity's P/Invokes call FmodNative.
