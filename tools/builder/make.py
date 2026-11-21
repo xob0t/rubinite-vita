@@ -66,6 +66,7 @@ def make(out, serial=False):
                 code.join()
             raise
         written = time.time()
+        remove_stale(out, build)
         files = il2cpp.data_file_count(out)
         if serial:
             code.data_files = files
@@ -129,6 +130,20 @@ class CodeModule:
         self.thread = None
         if self.error:
             raise self.error
+
+
+def remove_stale(out, build):
+    """Remove the data files of an older build that this one didn't write (streams of files that have none now, old
+    bundles), so a reused folder ends like a new one: they would ship in the VPK and count in g_PSP2FileCount."""
+    media = out / 'Media'
+    kept = {'boot.config', 'Resources/unity default resources'}  # package.vita_folder's
+    for path in sorted(p for p in media.rglob('*') if p.is_file()):
+        name = path.relative_to(media).as_posix()
+        if il2cpp.is_code_output('Media/' + name) or name.startswith('Plugins/') or name in kept:
+            continue
+        if name not in build.written:
+            progress.console.print(f'Removing {name}: an older build wrote it, this one did not')
+            path.unlink()
 
 
 def predicted_data_files(out, record):

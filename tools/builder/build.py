@@ -99,6 +99,7 @@ class Build:
         self.imported = self.IMPORTED
         self.bundle_objects = {}  # a bundle's file -> its [(guid, fileID, class ID)] (bundles.py)
         self.trees = {}
+        self.written = set()  # the Media files this build wrote (make.py removes the others: stale ones)
         version = convert.VERSION
 
         def script_info(script):
@@ -227,6 +228,7 @@ class Build:
         # builds as `cp -al builds/...` copies; snapshot_build.py --code-only --out does the same).
         path.unlink(missing_ok=True)
         path.write_bytes(data)
+        self.written.add(name)
 
 
 Build.IMPORTED[83] = audio.imported

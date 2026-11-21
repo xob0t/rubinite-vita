@@ -723,6 +723,10 @@ def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BU
     }
     for p in sorted((generated / 'Data' / 'Resources').glob('*-resources.dat')):
         sources[f'Media/Resources/{p.name}'] = p
+    # A class library's resources from an older module (System.Data's, before RUB_TRIM_JSON dropped it) would ship on.
+    for p in (out / 'Media' / 'Resources').glob('*-resources.dat'):
+        if f'Media/Resources/{p.name}' not in sources:
+            p.unlink()
     for rel, src in sources.items():
         dst = out / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
