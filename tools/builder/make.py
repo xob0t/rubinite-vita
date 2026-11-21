@@ -22,6 +22,9 @@ import build as data
 
 
 def make(out):
+    # Before the data's 20 minutes: from a deeper folder IL2CPP can't read Unity's files (common.MAX_ROOT).
+    if problem := paths.common.root_too_long():
+        progress.fail(f'make.py: {problem}')
     start = time.time()
     with progress.display():
         with progress.step('Preparing the build folder'):

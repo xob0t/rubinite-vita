@@ -16,6 +16,11 @@ You bring your own copy, and the pipeline only reads it.
 
 You need Windows 10 or 11 on x64, Rubinite from Steam, and about 10 GB of free disk space.
 
+Put this folder at a short path, such as `C:\rubinite`, and keep the path short.
+Unity's IL2CPP can't open its own files from a folder whose path is longer than 72 characters, and a folder on a OneDrive desktop or under Downloads can be that deep.
+The build checks this before it starts.
+From the folder, run:
+
 ```powershell
 uv run build.py
 ```

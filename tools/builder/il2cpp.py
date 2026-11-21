@@ -588,6 +588,20 @@ def digest(*parts):
     return h.hexdigest()
 
 
+def check_path_lengths(work=BUILD):
+    """Stop with what to do when a file il2cpp.exe reads before it compiles (the libil2cpp headers it hashes) or its
+    work folder has a path over 259 characters: il2cpp.exe can't open it (common.LONGEST_IL2CPP_FILE) and dies with
+    an unhandled PathTooLongException."""
+    trees = [LIBIL2CPP, IL2CPP_ROOT.parent / 'external', PSP2_IL2CPP, work]
+    longest = max((p for tree in trees if tree.exists() for p in tree.rglob('*')), key=lambda p: len(str(p)))
+    if len(str(longest)) > paths.common.MAX_PATH:
+        raise RuntimeError(
+            f"IL2CPP can't open files with a path over {paths.common.MAX_PATH} characters, and this one has "
+            f'{len(str(longest))}:\n  {longest}\n'
+            + (paths.common.root_too_long() or f'Move {paths.EDITOR_DATA} to a shorter path.')
+        )
+
+
 def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BUILD):
     """Build the code module and copy what the code step writes into `out`. Returns a dict of timings."""
     times = {}
@@ -633,6 +647,7 @@ def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BU
         and (generated / 'Data' / 'Metadata' / 'global-metadata.dat').exists()
     )
     if not fresh:
+        check_path_lengths(work)
         stamp_file.unlink(missing_ok=True)
         for d in (data, generated):
             if d.exists():
