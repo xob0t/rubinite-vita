@@ -46,6 +46,15 @@ using UnityEngine.SceneManagement;
 //                            contact.
 //   -rub-physics-mt-jobs n   With -rub-physics-mt on (Threads.cs): the job options' per-job counts set to n (Unity's
 //                            defaults split only large worlds), so a fight's few hundred contacts reach both workers.
+// The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
+// them back, class SwitchCuts below decides):
+//   -rub-focus-throttle on|off  SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
+//                            and evaluated by hand only when the ring's state or fill (1/64 steps, at most every 2nd
+//                            frame) changes; the game's FocusItem already defers its alpha writes to it.
+//   -rub-idle-sleep on|off   SwitchAnimatorIdleSleep (EyesTree's 176 TreeRoot parts): a part's Animator off while it rests
+//                            in its 0-length idle pose; TreeRootLine wakes them before they move.
+//   -rub-mask-throttle off|switch|n  PlagueRootMaskCameraThrottle (PlagueRoot's 3 fixed mask cameras): every 5th frame
+//                            (switch, the scene's value) or every nth, and not while their content (PoisonWater) is gone.
 // Probes (off unless given):
 //   -rub-physics-report <s>  Every s seconds a RUB_PERF4 physics line: physics steps per frame since the last line,
 //                            bodies (dynamic, kinematic, static, awake, continuous, interpolated), active colliders by type
@@ -532,7 +541,7 @@ namespace RubCompat
             rends.Clear();
             var line = new StringBuilder("RUB_PERF4 animators on=").Append(on).Append(" visible=").Append(visible).Append(" always=").Append(always)
                 .Append(" cullTransforms=").Append(cullUpd).Append(" cullAll=").Append(cullAll).Append(" animatePhysics=").Append(physics).Append(" unscaled=").Append(unscaled)
-                .Append(" graphs=").Append(playables).Append(" | controllers:");
+                .Append(" graphs=").Append(playables).Append(" idleSlept=").Append(SwitchCuts.Slept).Append(" | controllers:");
             Top(line, controllers, 12);
             line.Append(" | unseen:");
             Top(line, unseen, 8);
@@ -717,6 +726,168 @@ namespace RubCompat
                 line.Append(' ').Append(Name(g)).Append('=').Append((100 * w / window).ToString(Inv)).Append('%');
             }
             if (line != null) Debug.Log(line.Append(" (").Append(split.Count).Append(" live, ").Append(splits).Append(" in all)").ToString());
+        }
+    }
+
+    // The game's own Switch cuts, compiled out of the PC build (IsSwitchRuntime false), put back by the rewriter
+    // (rewriter/Perf4.cs RestoreSwitchCuts) behind these flags (compat side; Perf4.Install reads them).
+    public static class SwitchCuts
+    {
+        static bool installed, focusThrottle, idleSleep;
+        static int maskEvery;  // 0: off; -1: each component's own switchUpdateInterval (the Switch's); n: every n frames
+        static int slept;
+
+        static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            string[] args = ProbeFiles.Args;
+            focusThrottle = RubFlags.Value(args, "-rub-focus-throttle", "off", "off") == "on";
+            idleSleep = RubFlags.Value(args, "-rub-idle-sleep", "off", "off") == "on";
+            string m = RubFlags.Value(args, "-rub-mask-throttle", "off", "off");
+            int n;
+            maskEvery = m == "switch" ? -1 : int.TryParse(m, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n >= 1 ? n : 0;
+            Debug.Log("RUB_PERF4 switch cuts: focus throttle " + (focusThrottle ? "on" : "off") + ", idle sleep " + (idleSleep ? "on" : "off") +
+                      ", mask throttle " + (maskEvery == 0 ? "off" : maskEvery < 0 ? "switch" : maskEvery.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        internal static int Slept { get { return slept; } }
+
+        // SwitchFocusBarThrottle.Attach: whether to attach the Switch's focus-ring throttle (the ring Animator evaluated by hand
+        // only when its state or fill changes).
+        public static bool FocusThrottle()
+        {
+            Install();
+            return focusThrottle;
+        }
+
+        // SwitchAnimatorIdleSleep.LateUpdate (EyesTree's 176 TreeRoot parts): the Animator turned off while it rests in its
+        // static idle pose (idleStateName, a 0-length clip) and isn't in a transition; TreeRootLine wakes the parts before
+        // they move (Wake(hold: true)), and OnEnable/Wake turn the Animator back on. Its state is kept while off.
+        public static void IdleSleep(Animator a, int idleHash, int layer, int enabledFrame, bool holdAwake, bool globalEnabled, ref bool sleeping)
+        {
+            if (!installed) Install();
+            if (!idleSleep || sleeping || holdAwake || !globalEnabled || a == null || !a.isActiveAndEnabled) return;
+            if (Time.frameCount - enabledFrame < 2 || a.IsInTransition(layer)) return;
+            AnimatorStateInfo state = a.GetCurrentAnimatorStateInfo(layer);
+            if (state.shortNameHash != idleHash && state.fullPathHash != idleHash) return;
+            a.keepAnimatorControllerStateOnDisable = true;
+            a.enabled = false;
+            sleeping = true;
+            slept++;
+        }
+
+        // PlagueRootMaskCameraThrottle.LateUpdate (PlagueRoot: 3 fixed mask cameras into render textures, every 5th frame on the
+        // Switch): a camera draws on every nth frame (staggered), on the first frame its content (the PoisonWater objects
+        // under contentRoot, when set) is there, once more when it goes (so its texture is cleared), and when its target
+        // texture changes; without content it doesn't draw.
+        sealed class MaskSet
+        {
+            internal Camera[] cameras;
+            internal Transform[] roots;
+            internal string[] prefixes;
+            internal int[] childCounts;
+            internal List<GameObject>[] content;
+            internal bool[] had;
+            internal RenderTexture[] targets;
+            internal int[] widths, heights;
+            internal bool logged;
+        }
+
+        static readonly Dictionary<int, MaskSet> masks = new Dictionary<int, MaskSet>();
+
+        static MaskSet Read(System.Collections.IList entries)
+        {
+            int n = entries == null ? 0 : entries.Count;
+            var set = new MaskSet
+            {
+                cameras = new Camera[n], roots = new Transform[n], prefixes = new string[n], childCounts = new int[n], content = new List<GameObject>[n],
+                had = new bool[n], targets = new RenderTexture[n], widths = new int[n], heights = new int[n],
+            };
+            const BindingFlags all = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            for (int i = 0; i < n; i++)
+            {
+                object e = entries[i];
+                if (e == null) continue;
+                System.Type t = e.GetType();
+                FieldInfo cam = t.GetField("camera", all), root = t.GetField("contentRoot", all), prefix = t.GetField("contentNamePrefix", all);
+                set.cameras[i] = cam != null ? cam.GetValue(e) as Camera : null;
+                set.roots[i] = root != null ? root.GetValue(e) as Transform : null;
+                set.prefixes[i] = prefix != null ? prefix.GetValue(e) as string : null;
+                set.childCounts[i] = -1;
+                set.content[i] = new List<GameObject>();
+                set.had[i] = true;
+            }
+            return set;
+        }
+
+        static bool HasContent(MaskSet set, int i)
+        {
+            Transform root = set.roots[i];
+            string prefix = set.prefixes[i];
+            if (root == null || string.IsNullOrEmpty(prefix)) return true;
+            List<GameObject> list = set.content[i];
+            if (root.childCount != set.childCounts[i])
+            {
+                set.childCounts[i] = root.childCount;
+                list.Clear();
+                for (int k = 0; k < root.childCount; k++)
+                {
+                    GameObject go = root.GetChild(k).gameObject;
+                    if (go.name.StartsWith(prefix, System.StringComparison.Ordinal)) list.Add(go);
+                }
+            }
+            for (int k = 0; k < list.Count; k++)
+                if (list[k] != null && list[k].activeSelf) return true;
+            return false;
+        }
+
+        public static void MaskThrottle(MonoBehaviour self, System.Collections.IList entries, int interval)
+        {
+            if (!installed) Install();
+            if (maskEvery == 0 || self == null) return;
+            int id = self.GetInstanceID();
+            MaskSet set;
+            if (!masks.TryGetValue(id, out set))
+            {
+                set = Read(entries);
+                masks[id] = set;
+            }
+            int every = Mathf.Max(1, maskEvery < 0 ? interval : maskEvery);
+            if (!set.logged)
+            {
+                set.logged = true;
+                var line = new StringBuilder("RUB_PERF4 mask throttle ").Append(self.gameObject.scene.name).Append(": every ").Append(every).Append(" frames:");
+                for (int i = 0; i < set.cameras.Length; i++)
+                    line.Append(' ').Append(set.cameras[i] != null ? set.cameras[i].name.Replace(' ', '_') : "none").Append(string.IsNullOrEmpty(set.prefixes[i]) ? "" : "(" + set.prefixes[i] + ")");
+                Debug.Log(line.ToString());
+            }
+            int frame = Time.frameCount;
+            for (int i = 0; i < set.cameras.Length; i++)
+            {
+                Camera cam = set.cameras[i];
+                if (cam == null) continue;
+                RenderTexture t = cam.targetTexture;
+                bool changed = t != set.targets[i] || t != null && (t.width != set.widths[i] || t.height != set.heights[i]);
+                if (changed)
+                {
+                    set.targets[i] = t;
+                    set.widths[i] = t != null ? t.width : 0;
+                    set.heights[i] = t != null ? t.height : 0;
+                }
+                bool content = HasContent(set, i), due;
+                if (!content)
+                {
+                    due = set.had[i] || changed;
+                    set.had[i] = false;
+                }
+                else
+                {
+                    due = !set.had[i] || changed || (frame + i) % every == 0;
+                    set.had[i] = true;
+                }
+                if (cam.enabled != due) cam.enabled = due;
+            }
         }
     }
 }

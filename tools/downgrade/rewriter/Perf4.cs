@@ -89,4 +89,132 @@ partial class DowngradeAssemblies
         }
         return n;
     }
+
+    // The game's own Switch cuts that IsSwitchRuntime (false) compiled out of the PC build, put back behind RubCompat
+    // flags (compat/Perf4.cs, class SwitchCuts; all off unless given):
+    //   SwitchFocusBarThrottle.Attach(item, ring) returns null on PC: it becomes "if (SwitchCuts.FocusThrottle()) add a
+    //   SwitchFocusBarThrottle to item's GameObject with item and ring set, and return it" (the rest of the class, its
+    //   LateUpdate, TakeOver and Evaluate, is intact).
+    //   SwitchAnimatorIdleSleep.LateUpdate and PlagueRootMaskCameraThrottle.LateUpdate are empty on PC: they call
+    //   SwitchCuts.IdleSleep / MaskThrottle with the component's own fields.
+    static int RestoreSwitchCuts(ModuleDefinition module)
+    {
+        int count = 0;
+        TypeDefinition throttle = module.GetType("SwitchFocusBarThrottle");
+        MethodDefinition attach = throttle == null ? null : throttle.Methods.FirstOrDefault(m => m.Name == "Attach" && m.IsStatic && m.Parameters.Count == 2);
+        MethodReference getGameObject = FindCalled(module, "UnityEngine.GameObject UnityEngine.Component::get_gameObject()");
+        // GameObject.AddComponent<SwitchFocusBarThrottle>(), made from any AddComponent<T>() the game calls
+        MethodReference addComponent = null;
+        MethodReference anyAdd = FindCalledGeneric(module, "UnityEngine.GameObject", "AddComponent");
+        if (anyAdd != null && throttle != null)
+        {
+            var made = new GenericInstanceMethod(((GenericInstanceMethod)anyAdd).ElementMethod);
+            made.GenericArguments.Add(throttle);
+            addComponent = made;
+        }
+        if (attach != null && getGameObject != null && addComponent != null)
+        {
+            FieldDefinition item = throttle.Fields.Single(f => f.Name == "item"), ring = throttle.Fields.Single(f => f.Name == "ring");
+            Instruction add = Instruction.Create(OpCodes.Ldarg_0);
+            NewBody(attach,
+                Instruction.Create(OpCodes.Call, CompatMethod(module, "SwitchCuts", "FocusThrottle")),
+                Instruction.Create(OpCodes.Brtrue, add),
+                Instruction.Create(OpCodes.Ldnull),
+                Instruction.Create(OpCodes.Ret),
+                add,
+                Instruction.Create(OpCodes.Callvirt, getGameObject),
+                Instruction.Create(OpCodes.Callvirt, addComponent),
+                Instruction.Create(OpCodes.Dup),
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Stfld, item),
+                Instruction.Create(OpCodes.Dup),
+                Instruction.Create(OpCodes.Ldarg_1),
+                Instruction.Create(OpCodes.Stfld, ring),
+                Instruction.Create(OpCodes.Ret));
+            Count("switch cut SwitchFocusBarThrottle.Attach", 1);
+            count++;
+        }
+        else if (throttle != null)
+            Count("switch cut SwitchFocusBarThrottle.Attach NOT FOUND (attach " + (attach != null) + ", get_gameObject " + (getGameObject != null) +
+                  ", AddComponent<T> " + (addComponent != null) + ")", 0);
+
+        TypeDefinition sleep = module.GetType("SwitchAnimatorIdleSleep");
+        MethodDefinition sleepLate = sleep == null ? null : sleep.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        if (sleepLate != null)
+        {
+            System.Func<string, FieldDefinition> F = n => sleep.Fields.Single(f => f.Name == n);
+            NewBody(sleepLate,
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, F("animator")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, F("idleHash")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, F("layer")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, F("enabledFrame")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, F("holdAwake")),
+                Instruction.Create(OpCodes.Ldsfld, F("globalEnabled")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldflda, F("sleeping")),
+                Instruction.Create(OpCodes.Call, CompatMethod(module, "SwitchCuts", "IdleSleep")),
+                Instruction.Create(OpCodes.Ret));
+            Count("switch cut SwitchAnimatorIdleSleep.LateUpdate", 1);
+            count++;
+        }
+
+        TypeDefinition masks = module.GetType("PlagueRootMaskCameraThrottle");
+        MethodDefinition masksLate = masks == null ? null : masks.Methods.FirstOrDefault(m => m.Name == "LateUpdate" && !m.HasParameters && m.HasBody);
+        if (masksLate != null)
+        {
+            NewBody(masksLate,
+                Instruction.Create(OpCodes.Ldarg_0),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, masks.Fields.Single(f => f.Name == "maskCameras")),
+                Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, masks.Fields.Single(f => f.Name == "switchUpdateInterval")),
+                Instruction.Create(OpCodes.Call, CompatMethod(module, "SwitchCuts", "MaskThrottle")),
+                Instruction.Create(OpCodes.Ret));
+            Count("switch cut PlagueRootMaskCameraThrottle.LateUpdate", 1);
+            count++;
+        }
+        return count;
+    }
+
+    // a generic method the module already calls somewhere (its GenericInstanceMethod), by declaring type and name
+    static MethodReference FindCalledGeneric(ModuleDefinition module, string declaringType, string name)
+    {
+        foreach (TypeDefinition type in AllTypes(module.Types))
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody) continue;
+                foreach (Instruction i in method.Body.Instructions)
+                {
+                    var called = i.Operand as GenericInstanceMethod;
+                    if (called != null && called.Name == name && called.DeclaringType.FullName == declaringType && called.GenericArguments.Count == 1 &&
+                        !called.ElementMethod.HasParameters)
+                        return called;
+                }
+            }
+        return null;
+    }
+
+    // a method body replaced by these instructions (no locals, no handlers)
+    static void NewBody(MethodDefinition method, params Instruction[] instructions)
+    {
+        MethodBody body = method.Body;
+        body.Instructions.Clear();
+        body.ExceptionHandlers.Clear();
+        body.Variables.Clear();
+        body.InitLocals = false;
+        foreach (Instruction i in instructions) body.Instructions.Add(i);
+    }
+
+    // a method the module already calls somewhere (so its reference is imported), by Cecil's full name
+    static MethodReference FindCalled(ModuleDefinition module, string fullName)
+    {
+        foreach (TypeDefinition type in AllTypes(module.Types))
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody) continue;
+                foreach (Instruction i in method.Body.Instructions)
+                {
+                    var called = i.Operand as MethodReference;
+                    if (called != null && (i.OpCode == OpCodes.Call || i.OpCode == OpCodes.Callvirt) && called.FullName == fullName) return called;
+                }
+            }
+        return null;
+    }
 }
