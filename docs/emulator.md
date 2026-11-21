@@ -38,6 +38,20 @@ After that, run the installed game by its title ID, `RUBI00001`, on any instance
 - A `run` (headless shot) can hang at its end when Vita3K ignores the wrapper's SIGTERM; the screenshots are already taken. Kill it with `ssh green 'docker exec vita3k-N pkill -9 -f "Vita3K --frontend"'` and the wrapper copies `ux0-data` and returns.
 - Scripted fights don't win: each key press over ssh lags 0.5-2 s, and boss damage needs Focus marks and a timed Critical, so the player dies in 10-25 s. Use the emulator for "does it draw and run", the console or a person for "can it be beaten".
 
+## Smoke test
+
+`tools/console/smoke.sh` is the quick gameplay gate: Ghost, Beast, Nestling, Master and PlagueRoot at once, one Vita3K instance each, about 90 s of fight each, PASS or FAIL per scene in about 5 minutes of wall time.
+
+```bash
+bash tools/console/smoke.sh                         # RUBI00008, 90 s, the five scenes, instances 8-15 that are free
+bash tools/console/smoke.sh -a RUBI00008 -s 60 GhostLevel BeastLevel
+```
+
+Each instance runs `-rub-scene <scene> -rub-autoplay monkey -rub-god -rub-smoke <secs>` (`compat/Autoplay.cs`):
+- `monkey` mashes the pad from a seed (stick spans, about half of them toward the fight; attack, dash, Focus, Critical, shoot). It has no fight plan, so it has nothing to stall on, and it dashes and gets slowed down far more often than the fight bot.
+- `-rub-smoke` arms when the fight starts. The arena is the union of the scene's Cinemachine confiner shapes plus 4 units. Every frame it checks the player and every active enemy: outside the arena, a body faster than 60 units/s (`-rub-smoke-speed`), or a move in one frame further than that speed allows for the frame's `deltaTime` (so slow-motion frames count). The first violation, an exception or a `RUB_NRE` gives `RUB_SMOKE FAIL` with the actor, its position, velocity, Animator clips, state, root motion settings, `timeScale` and `deltaTime`, and the game quits. A fight that never starts fails too. `RUB_SMOKE PASS` comes after the fight time.
+- The app needs a code module with the smoke mode. Logs go to `work/smoke/<stamp>/`.
+
 ## Emulator-only problems
 
 - **Case-sensitive paths**: the module symlink above.
