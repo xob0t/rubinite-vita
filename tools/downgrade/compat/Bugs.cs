@@ -1,0 +1,568 @@
+// rubinite-bugs: fixes and probes for the Vita3K playtest bugs (work/HANDOFF.md 'bugs:' lines).
+//   -rub-root-motion on|off   (default on) RootMotion below: the clips' root curves move the characters again.
+//   -rub-root-motion-file <path>  test builds: the root curve table from a file (else Resources RubBugs/RootMotion).
+//   -rub-bugs-probe   RUB_BUGS lines: the player's and the training dummies' root motion (Animator.velocity,
+//                     deltaPosition, hasRootMotion, Actor.velocity, Rigidbody2D.velocity) every frame while the player
+//                     dashes or a DimonCore swings, and a census of the Animators that have an OnAnimatorMove script.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Reflection;
+using UnityEngine;
+
+namespace RubCompat
+{
+    // Root motion as Unity 6 gives it to the game. Its clips move a character by animating the Animator's own position
+    // (path "", m_HasGenericRootTransform); Unity 6 turns that into Animator.velocity and calls OnAnimatorMove, where
+    // AnimationMotionRebind hands it to Actor (the player's dash, the attack lunges, the bosses' charges and the tutorial
+    // dummy's swing all move that way). None of the game's Animators has an Avatar, and Unity 2018.2 gives such an
+    // Animator no root motion: hasRootMotion false, velocity zero, OnAnimatorMove never called, the root curve not
+    // applied at all. Here the root curves (tools/downgrade/bug_rules.py writes them to Resources RubBugs/RootMotion)
+    // are evaluated against the Animator's state: the rewriter (rewriter/Bugs.cs) routes the game's Animator.velocity
+    // reads to Velocity and gives AnimationMotionRebind a LateUpdate that calls its OnAnimatorMove when Unity won't
+    // (LateUpdate runs right after the animators, where Unity calls OnAnimatorMove).
+    public static class RootMotion
+    {
+        class Curve
+        {
+            internal float start, stop;
+            internal float[] time;
+            internal Vector3[] value, inSlope, outSlope;
+
+            internal Vector3 At(float t)
+            {
+                int n = time.Length;
+                if (t <= time[0]) return value[0];
+                if (t >= time[n - 1]) return value[n - 1];
+                int i = 0;
+                while (i < n - 2 && t >= time[i + 1]) i++;
+                float dt = time[i + 1] - time[i];
+                if (dt <= 0f) return value[i + 1];
+                float s = (t - time[i]) / dt, s2 = s * s, s3 = s2 * s;
+                float h00 = 2f * s3 - 3f * s2 + 1f, h10 = s3 - 2f * s2 + s, h01 = -2f * s3 + 3f * s2, h11 = s3 - s2;
+                return new Vector3(Axis(0, i, dt, h00, h10, h01, h11), Axis(1, i, dt, h00, h10, h01, h11), Axis(2, i, dt, h00, h10, h01, h11));
+            }
+
+            float Axis(int a, int i, float dt, float h00, float h10, float h01, float h11)
+            {
+                float m0 = outSlope[i][a], m1 = inSlope[i + 1][a];
+                if (float.IsInfinity(m0) || float.IsInfinity(m1)) return value[i][a];  // a stepped key
+                return h00 * value[i][a] + h10 * m0 * dt + h01 * value[i + 1][a] + h11 * m1 * dt;
+            }
+        }
+
+        class Track
+        {
+            internal int frame = -10, hash, nextHash;
+            internal float nt, nextNt;
+            internal Vector3 velocity;
+        }
+
+        static bool on = true;
+        static string file;
+        static Dictionary<string, List<string>> byName;
+        static readonly Dictionary<int, Curve> byClip = new Dictionary<int, Curve>();
+        static readonly Dictionary<int, Track> tracks = new Dictionary<int, Track>();
+        static readonly List<AnimatorClipInfo> infos = new List<AnimatorClipInfo>();
+        static int logged;
+
+        internal static void Configure(string[] args)
+        {
+            on = RubFlags.Value(args, "-rub-root-motion", "on", "on") == "on";
+            file = RubFlags.Value(args, "-rub-root-motion-file");
+            Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + (file != null ? " (table from " + file + ")" : ""));
+        }
+
+        // The table's lines by clip name, each parsed when an Animator first plays that clip (the whole table is 280 KB).
+        static void Load()
+        {
+            byName = new Dictionary<string, List<string>>();
+            string text = null;
+            try
+            {
+                if (file != null) text = System.IO.File.ReadAllText(file);
+                else
+                {
+                    var asset = Resources.Load<TextAsset>("RubBugs/RootMotion");
+                    if (asset != null) text = asset.text;
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_ROOTMOTION table not read: " + e.Message);
+            }
+            if (text == null)
+            {
+                Debug.Log("RUB_ROOTMOTION no table (Resources RubBugs/RootMotion): no root motion");
+                return;
+            }
+            foreach (string line in text.Split('\n'))
+            {
+                int tab = line.IndexOf('\t');
+                if (tab <= 0) continue;
+                string name = line.Substring(0, tab);
+                List<string> list;
+                if (!byName.TryGetValue(name, out list)) byName[name] = list = new List<string>();
+                list.Add(line.TrimEnd('\r'));
+            }
+            Debug.Log("RUB_ROOTMOTION " + byName.Count + " clip names with root curves");
+        }
+
+        static Curve Parse(string line)
+        {
+            string[] parts = line.Split('\t');
+            var c = new Curve { start = F(parts[1]), stop = F(parts[2]) };
+            int n = parts.Length - 3;
+            c.time = new float[n];
+            c.value = new Vector3[n];
+            c.inSlope = new Vector3[n];
+            c.outSlope = new Vector3[n];
+            for (int k = 0; k < n; k++)
+            {
+                string[] w = parts[3 + k].Split(' ');
+                c.time[k] = F(w[0]);
+                c.value[k] = new Vector3(F(w[1]), F(w[2]), F(w[3]));
+                c.inSlope[k] = new Vector3(F(w[4]), F(w[5]), F(w[6]));
+                c.outSlope[k] = new Vector3(F(w[7]), F(w[8]), F(w[9]));
+            }
+            return c;
+        }
+
+        static float F(string w)
+        {
+            if (w == "inf") return float.PositiveInfinity;
+            if (w == "-inf") return float.NegativeInfinity;
+            return float.Parse(w, NumberStyles.Float, CultureInfo.InvariantCulture);
+        }
+
+        // The clip's root curve: by name, and by length where names repeat (equal curves where name and length agree).
+        static Curve Of(AnimationClip clip)
+        {
+            if (clip == null) return null;
+            int id = clip.GetInstanceID();
+            Curve c;
+            if (byClip.TryGetValue(id, out c)) return c;
+            if (byName == null) Load();
+            List<string> lines;
+            if (byName.TryGetValue(clip.name, out lines))
+                foreach (string line in lines)
+                {
+                    Curve k = Parse(line);
+                    if (Mathf.Abs((k.stop - k.start) - clip.length) < 0.002f)
+                    {
+                        c = k;
+                        break;
+                    }
+                }
+            byClip[id] = c;
+            return c;
+        }
+
+        // The root position at a state's normalized time: looping states add a cycle's motion per loop.
+        static Vector3 Position(Curve c, float nt, bool loop)
+        {
+            float length = c.stop - c.start;
+            if (!loop) return c.At(c.start + Mathf.Clamp01(nt) * length);
+            float cycles = Mathf.Floor(nt);
+            return (c.At(c.stop) - c.At(c.start)) * cycles + c.At(c.start + (nt - cycles) * length);
+        }
+
+        static Vector3 Delta(Animator animator, AnimatorStateInfo state, bool next, float fromNt)
+        {
+            infos.Clear();
+            if (next) animator.GetNextAnimatorClipInfo(0, infos);
+            else animator.GetCurrentAnimatorClipInfo(0, infos);
+            Vector3 delta = Vector3.zero;
+            for (int i = 0; i < infos.Count; i++)
+            {
+                Curve c = Of(infos[i].clip);
+                if (c == null || infos[i].weight <= 0f) continue;
+                delta += (Position(c, state.normalizedTime, state.loop) - Position(c, fromNt, state.loop)) * infos[i].weight;
+            }
+            return delta;
+        }
+
+        static Vector3 Compute(Animator animator)
+        {
+            int id = animator.GetInstanceID();
+            Track track;
+            if (!tracks.TryGetValue(id, out track)) tracks[id] = track = new Track();
+            if (track.frame == Time.frameCount) return track.velocity;
+            AnimatorStateInfo current = animator.GetCurrentAnimatorStateInfo(0);
+            bool fresh = track.frame < Time.frameCount - 1;  // not followed last frame: start from here
+            bool transition = animator.IsInTransition(0);
+            AnimatorStateInfo next = transition ? animator.GetNextAnimatorStateInfo(0) : default(AnimatorStateInfo);
+            Vector3 delta = Vector3.zero;
+            if (!fresh)
+            {
+                // A state goes on from where it was last frame (as the current or the next one); one that just began
+                // (or restarted: Play from 0) moves from its start.
+                float from = current.fullPathHash == track.hash && current.normalizedTime >= track.nt ? track.nt
+                    : current.fullPathHash == track.nextHash && current.normalizedTime >= track.nextNt ? track.nextNt : 0f;
+                delta += Delta(animator, current, false, from);
+                if (transition)
+                {
+                    float nextFrom = next.fullPathHash == track.nextHash && next.normalizedTime >= track.nextNt ? track.nextNt : 0f;
+                    delta += Delta(animator, next, true, nextFrom);
+                }
+            }
+            track.frame = Time.frameCount;
+            track.hash = current.fullPathHash;
+            track.nt = current.normalizedTime;
+            track.nextHash = transition ? next.fullPathHash : 0;
+            track.nextNt = transition ? next.normalizedTime : 0f;
+            // Unity's root motion is in the Animator's own space (its scale flips it with the sprite) and per second.
+            float dt = animator.updateMode == AnimatorUpdateMode.UnscaledTime ? Time.unscaledDeltaTime
+                : animator.updateMode == AnimatorUpdateMode.AnimatePhysics ? Time.fixedDeltaTime : Time.deltaTime;
+            track.velocity = dt > 0f ? animator.transform.TransformVector(delta) / dt : Vector3.zero;
+            if (track.velocity != Vector3.zero && logged < 3)
+            {
+                logged++;
+                Debug.Log("RUB_ROOTMOTION " + animator.name + " moves " + track.velocity.ToString("F2") + " a second (frame " + Time.frameCount + ")");
+            }
+            return track.velocity;
+        }
+
+        // Animator.velocity as the game reads it (rewriter/Bugs.cs routes every read here).
+        public static Vector3 Velocity(Animator animator)
+        {
+            if (animator == null) return Vector3.zero;
+            if (!on || animator.hasRootMotion) return animator.velocity;
+            return Compute(animator);
+        }
+
+        // AnimationMotionRebind.LateUpdate (rewriter/Bugs.cs): whether to call its OnAnimatorMove, which Unity 2018.2
+        // never calls for these Animators.
+        public static bool Drive(Component rebind)
+        {
+            if (!on || rebind == null) return false;
+            Animator animator = rebind.GetComponent<Animator>();
+            if (animator == null || !animator.isActiveAndEnabled || animator.hasRootMotion) return false;
+            Compute(animator);  // every frame, so a state is followed from its start even while Actor ignores it
+            return true;
+        }
+    }
+
+    public class Bugs : MonoBehaviour
+    {
+        static bool probe;
+
+        static bool pdTest, hurtShots, swapDistortion, popup;
+        int hurtFrames = -1, hurtShotCount, lastHurtScene = -1;
+        string lastPlayerState;
+
+        // -rub-bugs-hurt-shots: screenshots of the 3 frames after the player is hurt (LittleGirl_Hurt_FX's full-screen frame);
+        // -rub-bugs-swap-distortion: UI_Distortion onto UI/Default at run time first (what bug_rules.py does in the data).
+        System.Collections.IEnumerator Freeze()
+        {
+            float scale = Time.timeScale;
+            Time.timeScale = 0f;
+            yield return new WaitForSecondsRealtime(4f);
+            Time.timeScale = scale;
+            Debug.Log("RUB_BUGS hurt unfreeze f" + Time.frameCount);
+        }
+
+        void HurtWatch(Component player)
+        {
+            int scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;
+            if (swapDistortion && scene != lastHurtScene)
+            {
+                lastHurtScene = scene;
+                Shader ui = Shader.Find("UI/Default");
+                int n = 0;
+                foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+                    if (m.name == "UI_Distortion" && ui != null && m.shader != ui) { m.shader = ui; n++; }
+                Debug.Log("RUB_BUGS swapped " + n + " UI_Distortion materials onto " + (ui == null ? "(no UI/Default)" : ui.name));
+            }
+            string state = "" + Get(player, "state");
+            if (state == "Hurting" && lastPlayerState != "Hurting" && hurtShotCount < 12) hurtFrames = 0;
+            lastPlayerState = state;
+            if (hurtFrames < 0) return;
+            if (swapDistortion && hurtFrames == 0)
+            {
+                Shader ui = Shader.Find("UI/Default");
+                foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+                    if (m.name == "UI_Distortion" && ui != null && m.shader != ui) m.shader = ui;
+            }
+            // ScreenCapture gives black images on the PS Vita: freeze the game 4 s on the hurt's 2nd frame instead, for
+            // an emulator screenshot (RUB_BUGS hurt freeze lines say when).
+            if (hurtFrames == 1)
+            {
+                Debug.Log("RUB_BUGS hurt freeze " + hurtShotCount + " f" + Time.frameCount);
+                StartCoroutine(Freeze());
+            }
+            hurtShotCount++;
+            if (++hurtFrames >= 2) hurtFrames = -1;
+        }
+
+        public static void Install(string[] args)
+        {
+            RootMotion.Configure(args);
+            pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
+            popup = RubFlags.Has(args, "-rub-bugs-popup");
+            hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");
+            swapDistortion = RubFlags.Has(args, "-rub-bugs-swap-distortion");
+            probe = RubFlags.Has(args, "-rub-bugs-probe") || pdTest || hurtShots || swapDistortion;
+            if (!probe) return;
+            var go = new GameObject("RubBugsProbe");
+            DontDestroyOnLoad(go);
+            go.AddComponent<Bugs>();
+            Debug.Log("RUB_BUGS probe on");
+        }
+
+        static Type gamePlayCore, dimonCore, motionRebind;
+        int lastScene = -1;
+        float nextCensus;
+        int dashFrames;
+
+        static object Get(object target, string name)
+        {
+            if (target == null) return null;
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.FlattenHierarchy;
+            Type type = target as Type ?? target.GetType();
+            object self = target is Type ? null : target;
+            PropertyInfo property = type.GetProperty(name, flags);
+            if (property != null) return property.GetValue(self, null);
+            FieldInfo field = type.GetField(name, flags);
+            return field != null ? field.GetValue(self) : null;
+        }
+
+        static string Root(Animator a)
+        {
+            if (a == null) return "anim=null";
+            AnimatorStateInfo s = a.GetCurrentAnimatorStateInfo(0);
+            return "anim=" + a.name + " lpos=" + a.transform.localPosition.ToString("F3") + " lscale=" + a.transform.localScale.ToString("F2") + " en=" + a.isActiveAndEnabled + " cull=" + a.cullingMode + " upd=" + a.updateMode + " root=" + a.hasRootMotion +
+                   " apply=" + a.applyRootMotion + " human=" + a.isHuman + " init=" + a.isInitialized + " vel=" + a.velocity.ToString("F3") +
+                   " dpos=" + a.deltaPosition.ToString("F4") + " state=" + s.fullPathHash + "/" + s.shortNameHash + " t=" + s.normalizedTime.ToString("F3") +
+                   " len=" + s.length.ToString("F3") + " speed=" + a.speed + "x" + s.speed + " clips=" + a.GetCurrentAnimatorClipInfoCount(0) +
+                   (a.GetCurrentAnimatorClipInfoCount(0) > 0 ? ":" + a.GetCurrentAnimatorClipInfo(0)[0].clip.name : "");
+        }
+
+        static GameObject proxy;
+
+        // Does AnimationClip.SampleAnimation on a bare proxy give the root curve? (root motion emulation without tables)
+        static void SampleTest(Animator a)
+        {
+            if (a == null || a.GetCurrentAnimatorClipInfoCount(0) == 0) return;
+            AnimationClip clip = a.GetCurrentAnimatorClipInfo(0)[0].clip;
+            if (proxy == null)
+            {
+                proxy = new GameObject("RubRootProxy");
+                proxy.hideFlags = HideFlags.HideAndDontSave;
+            }
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            string text = "";
+            for (int i = 0; i <= 8; i++)
+            {
+                float t = clip.length * i / 8f;
+                proxy.transform.localPosition = new Vector3(-99f, -99f, -99f);
+                clip.SampleAnimation(proxy, t);
+                text += " " + t.ToString("F3") + ":" + proxy.transform.localPosition.ToString("F3");
+            }
+            Debug.Log("RUB_BUGS sample " + clip.name + " len=" + clip.length + " loop=" + clip.isLooping + " legacy=" + clip.legacy + " 9 samples " +
+                      (watch.Elapsed.TotalMilliseconds).ToString("F3") + " ms:" + text + " proxyActive=" + proxy.activeSelf);
+            proxy.SetActive(true);
+        }
+
+        static string Actor(object actor)
+        {
+            if (actor == null) return " actor=null";
+            return " actor.en=" + Get(actor, "enable") + " actor.vel=" + Get(actor, "velocity") + " target=" + Get(actor, "target") +
+                   " adir=" + Get(actor, "animationDirection") + " mscale=" + Get(actor, "MovementScale");
+        }
+
+        // [E]: every loaded shader the GPU can't run (isSupported false: Unity draws its error shader, magenta), with
+        // the renderers in the scene using it.
+        static void ShaderCensus()
+        {
+            var bad = new HashSet<Shader>();
+            foreach (Shader sh in Resources.FindObjectsOfTypeAll<Shader>())
+                if (!sh.isSupported) bad.Add(sh);
+            string names = "";
+            foreach (Shader sh in bad) names += sh.name + "; ";
+            Debug.Log("RUB_BUGS shaders: " + bad.Count + " unsupported of " + Resources.FindObjectsOfTypeAll<Shader>().Length + " loaded: " + names);
+            int shown = 0;
+            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+                if (m.shader == null || bad.Contains(m.shader) || m.shader.name.Contains("Error"))
+                    if (shown++ < 40) Debug.Log("RUB_BUGS bad material " + m.name + " shader=" + (m.shader == null ? "null" : m.shader.name));
+            foreach (Renderer r in Resources.FindObjectsOfTypeAll<Renderer>())
+            {
+                if (r.gameObject.scene.name == null) continue;
+                foreach (Material m in r.sharedMaterials)
+                    if (m != null && (m.shader == null || bad.Contains(m.shader) || m.shader.name.Contains("Error")))
+                        if (shown++ < 80) Debug.Log("RUB_BUGS bad renderer " + Path(r.transform) + " active=" + r.gameObject.activeInHierarchy + " mat=" + m.name + " shader=" + (m.shader == null ? "null" : m.shader.name));
+            }
+        }
+
+        static string Path(Transform t)
+        {
+            string p = t.name;
+            for (Transform u = t.parent; u != null; u = u.parent) p = u.name + "/" + p;
+            return p;
+        }
+
+        static Type sliceCore;
+        static bool lastSlice;
+        static int sliceFrames = -1;
+        static int shotCount;
+
+        static void SliceWatch()
+        {
+            if (sliceCore == null)
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                    sliceCore = sliceCore ?? assembly.GetType("SliceScreenCore", false);
+            bool active = Equals(Get(sliceCore, "IsSliceActive"), true);
+            if (active != lastSlice)
+            {
+                lastSlice = active;
+                sliceFrames = 0;
+                Debug.Log("RUB_BUGS slice " + (active ? "ON" : "off") + " f" + Time.frameCount);
+            }
+            if (sliceFrames < 0 || sliceFrames > 3) return;
+            foreach (Camera c in Camera.allCameras)
+            {
+                RenderTexture t = c.targetTexture;
+                Debug.Log("RUB_BUGS cam f" + Time.frameCount + " +" + sliceFrames + " " + Path(c.transform) + " depth=" + c.depth + " target=" +
+                          (t == null ? "screen" : t.name + " " + t.width + "x" + t.height + " " + t.format + " created=" + t.IsCreated()) +
+                          " rect=" + c.rect + " pix=" + c.pixelRect + " clear=" + c.clearFlags + " bg=" + c.backgroundColor + " mask=" + c.cullingMask);
+            }
+            if (active && shotCount < 9)
+            {
+                ScreenCapture.CaptureScreenshot("ux0:data/rub/slice" + shotCount + ".png");
+                shotCount++;
+            }
+            sliceFrames++;
+        }
+
+        // -rub-bugs-pd-test (TutorialLevel): once the training dummy is out, the tutorial's own tree is stopped and the dummy
+        // kept on lesson 3's type (ShootPerfectDodgeProjectile): its wind-up, then the swing when the player dashes; a
+        // PerfectDashing state is what lesson 3's first step waits for.
+        static Type tutorialSystem, treeComponent;
+        float pdSince = -1f;
+        int pdCount;
+        string lastState;
+
+        void PerfectDodgeTest()
+        {
+            if (tutorialSystem == null)
+                foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    tutorialSystem = tutorialSystem ?? assembly.GetType("TutorialSystem", false);
+                    treeComponent = treeComponent ?? assembly.GetType("BehaviourTreeComponent", false);
+                }
+            if (tutorialSystem == null) return;
+            var ts = FindObjectOfType(tutorialSystem) as Component;
+            if (ts == null) return;
+            var dummy = Get(ts, "trainingDummy") as Component;
+            object play = Get(gamePlayCore, "Instance");
+            var player = Get(play, "player") as Component;
+            if (dummy == null || player == null || !dummy.gameObject.activeInHierarchy) return;
+            // the tutorial's tree runs until the player has walked up to the dummy (it opens the training area)
+            if (pdSince < 0f && Vector2.Distance(player.transform.position, dummy.transform.position) > 7f) return;
+            if (pdSince < 0f)
+            {
+                if (popup)  // [A]: lesson 2's pop-up (its video area) shown for a screenshot
+                {
+                    var steps = Get(ts, "focusTeachingSteps") as Array;
+                    var first = steps != null && steps.Length > 0 ? steps.GetValue(0) as GameObject : null;
+                    if (first != null) first.SetActive(true);
+                    Debug.Log("RUB_BUGS pd-test: focus pop-up " + (first != null ? first.name + " shown" : "not found"));
+                }
+                pdSince = Time.time;
+                var tree = ts.GetComponent(treeComponent) as Behaviour;
+                if (tree != null) tree.enabled = false;
+                Debug.Log("RUB_BUGS pd-test: tutorial tree " + (tree != null ? "stopped" : "not found") + ", dummy " + dummy.name + " at " + dummy.transform.position + ", player at " + player.transform.position);
+            }
+            FieldInfo type = dummy.GetType().GetField("trainingType");
+            type.SetValue(dummy, Enum.ToObject(type.FieldType, 2));
+            object level = Get(play, "levelManager");
+            foreach (string name in new[] { "enableDash", "enableControlMove", "enableControlTurn", "enableAiming" })
+            {
+                var go = Get(level, name) as GameObject;
+                if (go != null && !go.activeSelf) go.SetActive(true);
+            }
+            string state = "" + Get(player, "state");
+            if (state != lastState)
+            {
+                Debug.Log("RUB_BUGS pd-test f" + Time.frameCount + " player " + lastState + " -> " + state + " at " + player.transform.position.ToString("F2") +
+                          " dummy at " + dummy.transform.position.ToString("F2") + " dist " + Vector2.Distance(player.transform.position, dummy.transform.position).ToString("F2") +
+                          " hp " + Get(player, "HP"));
+                if (state == "PerfectDashing") Debug.Log("RUB_BUGS pd-test PERFECT DODGE " + (++pdCount));
+                lastState = state;
+            }
+        }
+
+        void Update()
+        {
+            if (pdTest) PerfectDodgeTest();
+            try
+            {
+                if (gamePlayCore == null)
+                    foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        gamePlayCore = gamePlayCore ?? assembly.GetType("GamePlayCore", false);
+                        dimonCore = dimonCore ?? assembly.GetType("DimonCore", false);
+                        motionRebind = motionRebind ?? assembly.GetType("AnimationMotionRebind", false);
+                    }
+                int scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;
+                if (scene != lastScene)
+                {
+                    lastScene = scene;
+                    nextCensus = Time.unscaledTime + 8f;
+                }
+                if (nextCensus > 0f && Time.unscaledTime > nextCensus && motionRebind != null)
+                {
+                    nextCensus = 0f;
+                    int n = 0, root = 0;
+                    foreach (UnityEngine.Object o in FindObjectsOfType(motionRebind))
+                    {
+                        var c = (Component)o;
+                        Animator a = c.GetComponent<Animator>();
+                        n++;
+                        if (a != null && a.hasRootMotion) root++;
+                        if (n <= 12) Debug.Log("RUB_BUGS rebind " + c.name + " " + Root(a));
+                    }
+                    Debug.Log("RUB_BUGS census scene " + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + ": " + n + " AnimationMotionRebind, " + root + " with hasRootMotion");
+                    ShaderCensus();
+                }
+                SliceWatch();
+                object play = Get(gamePlayCore, "Instance");
+                var player = Get(play, "player") as Component;
+                if (player != null && (hurtShots || swapDistortion)) HurtWatch(player);
+                if (player != null)
+                {
+                    string state = "" + Get(player, "state");
+                    bool dash = state == "Dash" || state == "PerfectDashing";
+                    dashFrames = dash ? dashFrames + 1 : 0;
+                    if (dash && dashFrames <= 40)
+                    {
+                        var body = player.GetComponent<Rigidbody2D>();
+                        if (dashFrames == 2) SampleTest(Get(player, "animator") as Animator);
+                        Debug.Log("RUB_BUGS dash f" + Time.frameCount + " n" + dashFrames + " dt=" + Time.deltaTime.ToString("F4") + " pos=" + player.transform.position.ToString("F3") +
+                                  " rb=" + (body == null ? "none" : body.velocity.ToString("F3") + " sim=" + body.simulated + " type=" + body.bodyType) + " " +
+                                  Root(Get(player, "animator") as Animator) + Actor(Get(player, "actor")) + " pdfc=" + Get(player, "perfectDashFrameCount"));
+                    }
+                }
+                if (dimonCore != null && Time.frameCount % 3 == 0)
+                    foreach (UnityEngine.Object o in FindObjectsOfType(dimonCore))
+                    {
+                        var d = (Component)o;
+                        object ac = Get(d, "animatorController");
+                        object cur = Get(ac, "currentAnimation");
+                        string c = "" + cur;
+                        if (c != "Special01" && c != "Special02" && c != "Attack01") continue;
+                        object actor = Get(d, "actor");
+                        Animator a = actor == null ? null : Get(actor, "animator") as Animator;
+                        Debug.Log("RUB_BUGS dimon f" + Time.frameCount + " " + d.name + " cur=" + c + " type=" + Get(d, "trainingType") + " pos=" + d.transform.position.ToString("F3") +
+                                  " over=" + Get(ac, "isTimeOverCurrentAnimationLength") + " " + Root(a) + Actor(actor) +
+                                  " player=" + (player == null ? "none" : player.transform.position.ToString("F3") + " " + Get(player, "state")));
+                    }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_BUGS failed: " + e.GetType().Name + " " + e.Message);
+                enabled = false;
+            }
+        }
+    }
+}

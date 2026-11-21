@@ -97,6 +97,7 @@ namespace RubCompat
             Guard("Render", Render.Install);  // render: -rub-static-sprites, -rub-grass-share, -rub-layout-filter, -rub-dark-fold, -rub-render-census (Render.cs)
             Guard("Threads", Threads.Install);  // render: -rub-threads, -rub-physics-mt (Threads.cs)
             Guard("Perf3", Perf3.Install);  // perf3: -rub-fire, -rub-grass-merge, -rub-hide, probes (Perf3.cs)
+            Guard("Bugs", Bugs.Install);  // rubinite-bugs: -rub-root-motion, playtest probes (Bugs.cs)
             Guard("Autoplay", Autoplay.Install);  // rubinite-autoplay: -rub-autoplay, -rub-god (Autoplay.cs)
             // -rub-load-priority low|belownormal|normal|high: the main thread's time per frame for finishing
             // asynchronous loads (Application.backgroundLoadingPriority; an experiment, the game's own unless given).

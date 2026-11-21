@@ -92,6 +92,7 @@ from common import (
     stable_meta,
     walk,
 )
+from bug_rules import bug_overlay  # rubinite-bugs
 from fmod_rules import fmod_overlay
 from font_rules import font_overlay
 from mainmem_rules import readable_overlay
@@ -384,6 +385,8 @@ COMPAT_SOURCES = [
             'Perf3',
             # rubinite-autoplay: -rub-autoplay (a scripted fight on the native pad), -rub-god, frame-time percentiles.
             'Autoplay',
+            # rubinite-bugs: root motion for the Avatar-less Animators, probes for the playtest bugs (rewriter/Bugs.cs).
+            'Bugs',
         )
     ),
 ]
@@ -408,7 +411,7 @@ COMPAT_MODULES = [
 ]
 REWRITER_SOURCES = [
     HERE / 'DowngradeAssemblies.cs',
-    *(HERE / 'rewriter' / f'{name}.cs' for name in ('Redirect', 'Runtime', 'Patches', 'Stack', 'Perf', 'GenericFields', 'Fonts', 'Locks', 'MainMem', 'Input', 'Perf3', 'Autoplay')),
+    *(HERE / 'rewriter' / f'{name}.cs' for name in ('Redirect', 'Runtime', 'Patches', 'Stack', 'Perf', 'GenericFields', 'Fonts', 'Locks', 'MainMem', 'Input', 'Perf3', 'Autoplay', 'Bugs')),  # rubinite-bugs: Bugs
 ]
 # Every .cs file in these folders belongs to one of the lists.
 PART_FOLDERS = {HERE / 'compat': COMPAT_SOURCES, HERE / 'rewriter': REWRITER_SOURCES}
@@ -831,7 +834,7 @@ def asset_overlay(exported: Path, game: Path, version: str, platform: str, assem
     a rule reads the files the rules before it changed (asset_rules.current_bytes).
     Returns (overlay, exported paths left out)."""
     overlay, excluded = {}, set()
-    with progress.step('Asset rules', total=17 if platform == 'windows' else 16) as rules:
+    with progress.step('Asset rules', total=18 if platform == 'windows' else 17) as rules:  # rubinite-bugs: +1
 
         def run(rule, *args):
             # The rule running, on the step's line: some take minutes on a first build.
@@ -852,6 +855,9 @@ def asset_overlay(exported: Path, game: Path, version: str, platform: str, assem
         overlay.update(run(fmod_settings_overlay, exported, overlay))
         overlay.update(run(yaml_scalar_overlay, exported, overlay))
         overlay.update(run(spriteshape_overlay, exported, game, overlay))  # spriteshape_rules.py
+        # rubinite-bugs: the clips' root curves for RubCompat.RootMotion, materials off shaders the builder can't build
+        # (bug_rules.py; before perf_overlay, whose repack rule reads the materials' shaders).
+        overlay.update(run(bug_overlay, exported, overlay))
         # Render textures' formats and PS Vita sizes, the no-grab blend shaders (perf_rules.py, docs/performance.md).
         overlay.update(run(perf_overlay, exported, game, overlay, platform))
         overlay.update(run(texture_overlay, exported, overlay, platform))
