@@ -750,6 +750,7 @@ On the throttled Windows player the same spiral reaches 7 or more steps a frame.
 | `-rub-fixed-step game\|60\|<hz>\|auto` | TimeScaleManager's step (FrameCosts, rewriter RouteFixedStep). auto: the frame time's moving average (1/8 of each new frame), between 0.016 s and 1/30 s, so a slow fight runs about one step a frame and the game's time keeps pace; at 60 fps it is the game's 0.016 s | game, until measured |
 | (rewriter ScaleStepCounters) | the windows the game counts in steps keep their game time at any step: DashAction's perfectDashFrameCount, AimingAction's exit and enter counts, BeastThrowRock's hitPlayerFrame, GrabProjectile's checkingFrame, HighSpeedTrigger's and PerfectDodgeAction's frame counters (`+1` becomes `+FrameCosts.StepTicks()`, the step in 0.016 s units with the fraction carried over), and the 4-step WaitForFixedUpdate loops in PlayerCore.CheckHurtPerfectDodgeTime and GrabAttackCollider. 1 at the game's step: no change unless the step changes | always (no effect at the game's step) |
 | `-rub-physics-prune on\|off` | the layer collision matrix cut to the pairs anything uses: solid against a dynamic (or full-kinematic) solid, or a side with a trigger/collision message receiver or an effector; looked at over every collider in memory 1 s and 4 s after a load, then every 10 s; a pair once needed is put back | off, until measured |
+| `-rub-physics-interp off\|game` | no Rigidbody2D interpolates (PreUpdate.Physics2DUpdate 0.6-1.4 ms in the fights); with the auto step a body moves about once a frame anyway | game, until measured |
 | `-rub-physics-iter v,p` | Physics2D velocity and position iterations (the game's 8,3) | game |
 | `-rub-physics-mt-jobs n` | with `-rub-physics-mt on`: the job options' per-job counts, so a small world reaches both workers | game |
 | `-rub-ui-split on\|off`, `-rub-ui-split-share <pct>` | each UGUI graphic dirty on more than pct (30) percent of the frames of a 3 s window gets a nested Canvas (one draw call more), so its rebuild doesn't rebuild its root canvas's batch | off, until measured |
@@ -763,9 +764,39 @@ BossUI's damage trail (`Value_Mask/Value_After`) is dirty on 31-60 % of the fram
 Every one of them sits under an enabled Animator, and a dirty graphic makes its whole root canvas rebuild its batch.
 In the cutscene before the fight nothing is dirty.
 
+### Console results so far (19:49 build, bot fighting)
+
+The 19:49 build (root motion on) is the new baseline (rubinite-critical (5), work/crit5/c5-ap*.log, `RUB_FRAMES fight`):
+
+| Fight | fps | ms | p95 | p99 | worst | frames over 33 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| BeastLevel | 27.4 | 36.5 | 47.2 | 68 | 911 | 28.5 % |
+| NestlingLevel | 21.4 | 46.8 | 60.7 | 92 | 3124 | 59.8 % |
+| EyesTreeLevel | 19.1 | 52.3 | 68.8 | 160 | 1620 | 97.3 % |
+| PlagueRootLevel | 13.6 | 73.5 | 130 | 180 | 379 | 100 % |
+
+Physics in Nestling's fight, against that baseline:
+
+| Run | ms | p95 | p99 | worst | over 33 ms | Physics2DFixedUpdate |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline | 46.8 | 60.7 | 92 | 3124 | 59.8 % | 3.9-4.7 ms |
+| F1 `-rub-physics-mt on` | 46.8 | 63.7 | 95 | 755 | 83.0 % | 10.2-12.5 ms: the job hand-off costs more than the step; stays off |
+| F2 `-rub-max-step 0.034` | 39.5 | 55.0 | 73 | 646 | 45.3 % | 3.4-4.4 ms: the gain is the catch-up after spikes |
+
+`-rub-max-step 0.034` slows the game's time on every frame over 34 ms, most fight frames now, so it can't be the default as it is.
+`-rub-fixed-step auto -rub-max-step 0.1` keeps the game's time down to 10 fps and bounds the catch-up to 3 steps of at most 1/30 s; it is in the batch below.
+The console's battery went flat at 20:42 during F3 (Nestling at 166 MHz); F3-F6 and everything after wait for it.
+
+### Checked on Vita3K and Windows (no timings)
+
+- Beast, bot fighting, `-rub-ui-split on`: BossUI's damage trail, HP value and two animated frame pieces and the seven bars on the root `Canvas` got canvases of their own; the boss bar, the player bar and the aiming arc draw as without the split (work/perf4/emu/beast-off, beast-split2).
+- PlagueRoot, bot fighting, auto step + max-step 0.1 + no interpolation + pruning + split: 74 bodies' interpolation off, the prune cut and put back pairs as the scene loaded (Projectile and VisionBlocked pairs stay cut), the bot damages the body, no exception; the black shapes around the boss are Vita3K's, the same in autoplay's run without these flags.
+- The rewritten step counters read `player.perfectDashFrameCount += FrameCosts.StepTicks();` and `for (int i = 0; i < Attr.perfectDodgeFrameInHurtStart; i += FrameCosts.StepTicks())` (ilspy of work/perf4/assemblies).
+- PlagueRoot's contacts (Vita3K, `-rub-physics-report`): 46-68 trigger contacts between the 22 segment BodyColliders and three arena-wide Default triggers (CameraCollider, Run_GroundCollider, InArea_Detec); Default has message receivers, so the per-layer prune keeps them. Few colliders rebuild (8 in a sampled frame, the player's when she flips).
+
 ### Console requests
 
-perf4's 20:08 CONSOLE REQUEST (work/perf4/batch-p4.sh, the module work/perf4/out over the 19:49 data): each fight with `-rub-fixed-step auto`, then with pruning and the UI split, PlagueRoot also with `-rub-physics-iter 4,2` and the three probes.
+perf4's CONSOLE REQUEST (20:08, module v3 21:08; work/perf4/batch-p4.sh, the module work/perf4/out over the 19:49 data, 17 runs): each fight with `-rub-fixed-step auto`, with pruning and the UI split, and with `-rub-max-step 0.1`; PlagueRoot also with `-rub-physics-iter 4,2`, without interpolation and with the three probes; Nestling with `-rub-animator-half NestlingLava`.
 
 ## Threads
 
