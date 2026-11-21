@@ -61,6 +61,10 @@ namespace RubCompat
         internal static float censusEvery = -1f;
         internal static bool staticSprites, grassShare, darkFold, layoutFilter;
         internal static int staticCheck = 8;
+        // perf5: static groups baked into a texture (-rub-static-bake)
+        internal static bool bake;
+        internal static float bakeScale = 0.5f, bakeOverlap = 2f, bakeMB = 6f;
+        internal static bool bakeFlip;
         internal static HashSet<string> halfAnimators;
         static RenderRunner runner;
 
@@ -74,6 +78,14 @@ namespace RubCompat
             darkFold = RubFlags.Value(args, "-rub-dark-fold", "on", "off") == "on";
             staticCheck = Mathf.Max(1, RubFlags.Int(args, "-rub-static-check", 8));
             layoutFilter = RubFlags.Value(args, "-rub-layout-filter", "on", "off") == "on";
+            // perf5
+            bake = staticSprites && RubFlags.Value(args, "-rub-static-bake", "off", "off") == "on";
+            bakeScale = Mathf.Clamp(RubFlags.NumberAt(args, "-rub-static-bake", 2, 0.5f), 0.125f, 1f);
+            bakeOverlap = Mathf.Max(1f, RubFlags.Number(args, "-rub-bake-overlap", 2f));
+            bakeMB = RubFlags.Number(args, "-rub-bake-mb", 6f);
+            bakeFlip = RubFlags.Has(args, "-rub-bake-flip");
+            if (bake) Debug.Log("RUB_PERF5 static bake on: scale " + bakeScale.ToString("F3", CultureInfo.InvariantCulture) + " of the screen's texels, groups covering " +
+                                bakeOverlap.ToString("F1", CultureInfo.InvariantCulture) + "x their area or more, at most " + bakeMB.ToString("F1", CultureInfo.InvariantCulture) + " MB a scene");
             string half = RubFlags.Value(args, "-rub-animator-half", "off", "off");
             if (half != "off") halfAnimators = new HashSet<string>(half.Split(','));
             if (layoutFilter) layoutFilter = LayoutFilter.Install();
@@ -120,7 +132,9 @@ namespace RubCompat
 
         internal void SceneUnloaded(Scene scene)
         {
+            foreach (Group g in groups) if (g.scene == scene) ReleaseBake(g);  // perf5
             groups.RemoveAll(g => g.scene == scene);
+            bakedBytes.Remove(scene.GetHashCode());
             members.RemoveAll(m => m.group == null || m.group.scene == scene);
         }
 
@@ -240,6 +254,8 @@ namespace RubCompat
             internal GameObject mesh;
             internal readonly List<Member> members = new List<Member>();
             internal bool dissolved;
+            internal readonly List<RenderTexture> bakedTextures = new List<RenderTexture>();  // perf5: -rub-static-bake
+            internal readonly List<Object> bakedObjects = new List<Object>();
         }
 
         sealed class Member
@@ -425,6 +441,7 @@ namespace RubCompat
             block.SetFloat("EnableExternalAlpha", first.sprite.associatedAlphaSplitTexture != null ? 1f : 0f);
             mr.SetPropertyBlock(block);
             group.mesh = go;
+            if (Render.bake) Bake(group, mesh, mr, first, list, start, end);  // perf5
             foreach (Member member in group.members)
             {
                 member.renderer.enabled = false;
@@ -467,6 +484,128 @@ namespace RubCompat
 
         bool dirty;
 
+        // ---- perf5: -rub-static-bake ----
+        // A static group under Sprites/Default (premultiplied alpha, One OneMinusSrcAlpha) whose sprites cover their
+        // area several times over (NestlingLevel's 211 candle glows, its light masks) is drawn once into textures, tiles
+        // of Tile texels over the group's bounds where a sprite reaches, cleared to transparent black, and shown as one
+        // quad per tile under the premultiplied particle shader (texture x vertex colour x vertex alpha, all white: the
+        // texture as it is, One OneMinusSrcAlpha). Blending over is associative, so the tiles give the group's own result:
+        // its sprites are drawn together already (one mesh, one sorting slot). The GPU fills each tile once instead of
+        // every sprite's area. The tiles have bakeScale of the screen's texels per unit (the glows and masks are smooth).
+        static Shader premultiplied;
+        static bool premultipliedLooked;
+        readonly Dictionary<int, long> bakedBytes = new Dictionary<int, long>();
+        static UnityEngine.Rendering.CommandBuffer bakeBuffer;
+        const int Tile = 256;
+
+        void Bake(Group group, Mesh mesh, MeshRenderer mr, SpriteRenderer first, List<SpriteRenderer> list, int start, int end)
+        {
+            Material material = first.sharedMaterial;
+            if (material == null || material.shader == null || material.shader.name != "Sprites/Default") return;
+            if (first.sprite.associatedAlphaSplitTexture != null) return;
+            Camera view = Camera.main;
+            if (view == null || !view.orthographic || view.orthographicSize <= 0f) return;
+            if (!premultipliedLooked)
+            {
+                premultipliedLooked = true;
+                premultiplied = Shader.Find("Legacy Shaders/Particles/Alpha Blended Premultiply");
+                Debug.Log("RUB_PERF5 bake shader " + (premultiplied != null && premultiplied.isSupported ? "found" : "MISSING: no bakes"));
+            }
+            if (premultiplied == null || !premultiplied.isSupported) return;
+            Bounds b = mesh.bounds;
+            float perUnit = Screen.height / (2f * view.orthographicSize) * Render.bakeScale;
+            float tileUnits = Tile / perUnit;
+            int nx = Mathf.Max(1, Mathf.CeilToInt(b.size.x / tileUnits)), ny = Mathf.Max(1, Mathf.CeilToInt(b.size.y / tileUnits));
+            if (nx * ny > 4096) return;
+            var used = new bool[nx * ny];
+            float sum = 0f;
+            for (int i = start; i < end; i++)
+            {
+                Bounds sb = list[i].bounds;
+                sum += sb.size.x * sb.size.y;
+                int x0 = Mathf.Clamp(Mathf.FloorToInt((sb.min.x - b.min.x) / tileUnits), 0, nx - 1), x1 = Mathf.Clamp(Mathf.FloorToInt((sb.max.x - b.min.x) / tileUnits), 0, nx - 1);
+                int y0 = Mathf.Clamp(Mathf.FloorToInt((sb.min.y - b.min.y) / tileUnits), 0, ny - 1), y1 = Mathf.Clamp(Mathf.FloorToInt((sb.max.y - b.min.y) / tileUnits), 0, ny - 1);
+                for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) used[y * nx + x] = true;
+            }
+            int tiles = 0;
+            foreach (bool u in used) if (u) tiles++;
+            float tilesArea = tiles * tileUnits * tileUnits;
+            if (tiles == 0 || sum < tilesArea * Render.bakeOverlap)
+            {
+                Debug.Log("RUB_PERF5 not baked: " + first.name + "@" + first.sortingLayerName + " " + (end - start) + " sprites cover " + (tiles == 0 ? 0f : sum / tilesArea).ToString("F2", Inv) + "x their " + tiles + " tiles");
+                return;
+            }
+            long bytes = (long)tiles * Tile * Tile * 4, spent;
+            bakedBytes.TryGetValue(group.scene.GetHashCode(), out spent);
+            if (spent + bytes > Render.bakeMB * 1048576f) { Debug.Log("RUB_PERF5 bake skipped (scene budget): " + first.name + " " + tiles + " tiles"); return; }
+            if (bakeBuffer == null) bakeBuffer = new UnityEngine.Rendering.CommandBuffer { name = "RubBake" };
+            float v0 = Render.bakeFlip ? 1f : 0f, v1 = Render.bakeFlip ? 0f : 1f;
+            var white = new Color32(255, 255, 255, 255);
+            float z = b.center.z;
+            Matrix4x4 flipZ = Matrix4x4.Scale(new Vector3(1f, 1f, -1f));
+            float half = tileUnits * 0.5f;
+            Matrix4x4 projection = Matrix4x4.Ortho(-half, half, -half, half, 0.01f, b.size.z + 2f);
+            for (int y = 0; y < ny; y++)
+                for (int x = 0; x < nx; x++)
+                {
+                    if (!used[y * nx + x]) continue;
+                    float cx = b.min.x + (x + 0.5f) * tileUnits, cy = b.min.y + (y + 0.5f) * tileUnits;
+                    var rt = new RenderTexture(Tile, Tile, 0, RenderTextureFormat.ARGB32) { name = "RubBake " + first.name, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, useMipMap = false };
+                    if (!rt.Create()) { Destroy(rt); continue; }
+                    // an orthographic view of the tile, looking along +z as the game's cameras do
+                    Matrix4x4 viewMatrix = flipZ * Matrix4x4.TRS(new Vector3(cx, cy, b.min.z - 1f), Quaternion.identity, Vector3.one).inverse;
+                    bakeBuffer.Clear();
+                    bakeBuffer.SetRenderTarget(rt);
+                    bakeBuffer.ClearRenderTarget(false, true, new Color(0f, 0f, 0f, 0f));
+                    bakeBuffer.SetViewProjectionMatrices(viewMatrix, projection);
+                    bakeBuffer.DrawMesh(mesh, Matrix4x4.identity, material, 0, 0, block);
+                    Graphics.ExecuteCommandBuffer(bakeBuffer);
+                    var quad = new Mesh { name = "RubBaked" };
+                    quad.vertices = new[] { new Vector3(cx - half, cy - half, z), new Vector3(cx + half, cy - half, z), new Vector3(cx - half, cy + half, z), new Vector3(cx + half, cy + half, z) };
+                    quad.uv = new[] { new Vector2(0f, v0), new Vector2(1f, v0), new Vector2(0f, v1), new Vector2(1f, v1) };
+                    quad.colors32 = new[] { white, white, white, white };
+                    quad.triangles = new[] { 0, 2, 1, 2, 3, 1 };
+                    quad.RecalculateBounds();
+                    var shown = new Material(premultiplied) { name = "RubBaked " + first.name, mainTexture = rt };
+                    var tile = new GameObject("RubBaked " + first.name);
+                    tile.layer = group.mesh.layer;
+                    tile.transform.SetParent(group.mesh.transform, false);
+                    tile.AddComponent<MeshFilter>().sharedMesh = quad;
+                    var tr = tile.AddComponent<MeshRenderer>();
+                    tr.sharedMaterial = shown;
+                    tr.sortingLayerID = mr.sortingLayerID;
+                    tr.sortingOrder = mr.sortingOrder;
+                    tr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    tr.receiveShadows = false;
+                    tr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+                    tr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+                    group.bakedTextures.Add(rt);
+                    group.bakedObjects.Add(quad);
+                    group.bakedObjects.Add(shown);
+                }
+            bakeBuffer.Clear();
+            RenderTexture.active = null;
+            if (group.bakedTextures.Count == 0) return;
+            mr.enabled = false;  // the group's own mesh stays, off, for a dissolve; its tiles draw it
+            bakedBytes[group.scene.GetHashCode()] = spent + bytes;
+            Debug.Log("RUB_PERF5 baked " + (end - start) + " sprites (" + first.name + "@" + first.sortingLayerName + ", layer " + first.gameObject.layer +
+                      ") covering " + (sum / tilesArea).ToString("F1", Inv) + "x their " + tiles + " tiles of " + Tile + " (bounds " + b.size.x.ToString("F1", Inv) + "x" +
+                      b.size.y.ToString("F1", Inv) + ", " + (bytes / 1048576f).ToString("F2", Inv) + " MB)");
+        }
+
+        void ReleaseBake(Group group)
+        {
+            foreach (Object o in group.bakedObjects) if (o != null) Destroy(o);
+            foreach (RenderTexture rt in group.bakedTextures)
+            {
+                if (rt == null) continue;
+                rt.Release();
+                Destroy(rt);
+            }
+            group.bakedObjects.Clear();
+            group.bakedTextures.Clear();
+        }
+
         void Dissolve(Group group, Member cause, string why)
         {
             group.dissolved = true;
@@ -477,6 +616,7 @@ namespace RubCompat
                 refused.Add(m.renderer.GetInstanceID());
                 m.renderer.enabled = true;  // an inactive one is drawn again only if the game reactivates it, as before
             }
+            ReleaseBake(group);  // perf5
             if (group.mesh != null)
             {
                 var filter = group.mesh.GetComponent<MeshFilter>();
@@ -969,6 +1109,60 @@ namespace RubCompat
                 }
             }
             Graphics.Blit(source, destination);
+        }
+    }
+    // perf5: the GPU side of the fights' frame (docs/performance.md, "Round 5: the GPU side").
+    //   -rub-ab hide=none/<regex>   (MultiRun's run-time switch) renderers whose key matches, as Perf3's -rub-hide's
+    //                            'Name@SortingLayer/Shader' (digits dropped, spaces as _), are turned off for set B and back on
+    //                            for set A, in the same fight: what a layer costs, without a second boot. '/' separates A
+    //                            from B in -rub-ab, so write '.' for the key's '/' (Shader_Graphs.WaterReflection). Only the
+    //                            renderers there at the switch are turned off (a scan each switch, in both sets alike).
+    //                            Several keys joined by ',': one run of -rub-scenes A,B,C can price a layer in each scene.
+    public static class Perf5
+    {
+        static System.Text.RegularExpressions.Regex hide;
+        static string hideText = "none";
+        static readonly List<Renderer> hidden = new List<Renderer>();
+        static int lastScanned;
+
+        internal static bool SetHide(string value)
+        {
+            foreach (Renderer r in hidden) if (r != null) r.enabled = true;
+            hidden.Clear();
+            System.Text.RegularExpressions.Regex next = null;
+            if (value != "none" && value != "game")
+            {
+                // several keys joined by ',' (the runner allows no '|'): any of them
+                try { next = new System.Text.RegularExpressions.Regex("(" + value.Replace(",", ")|(") + ")"); }
+                catch (System.ArgumentException) { return false; }
+            }
+            hide = next;
+            hideText = value;
+            // the same scan in both sets, so the switch itself costs both the same
+            var counts = new Dictionary<string, int>();
+            int scanned = 0;
+            foreach (Renderer r in Object.FindObjectsOfType<Renderer>())
+            {
+                scanned++;
+                if (hide == null || !r.enabled) continue;
+                string k = Perf3.Key(r);
+                if (!hide.IsMatch(k)) continue;
+                r.enabled = false;
+                hidden.Add(r);
+                int n;
+                counts.TryGetValue(k, out n);
+                counts[k] = n + 1;
+            }
+            lastScanned = scanned;
+            var line = new StringBuilder("RUB_PERF5 hide ").Append(value).Append(": ").Append(hidden.Count).Append(" of ").Append(scanned).Append(" renderers off");
+            foreach (KeyValuePair<string, int> p in counts) line.Append(' ').Append(p.Key).Append('=').Append(p.Value);
+            Debug.Log(line.ToString());
+            return true;
+        }
+
+        internal static string ReadHide()
+        {
+            return hideText;
         }
     }
 }

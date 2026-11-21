@@ -175,6 +175,9 @@ namespace RubCompat
                     Physics2D.positionIterations = pos;
                     return true;
                 }, () => Physics2D.velocityIterations.ToString(Inv) + "," + Physics2D.positionIterations.ToString(Inv)),
+            // perf5: renderers off by key for set B (Render.cs' Perf5; '.' for the key's '/')
+            Switch_("hide", "renderers whose 'Name@SortingLayer/Shader' key matches the regex off (none: all back on; perf5)",
+                v => Perf5.SetHide(v), () => Perf5.ReadHide()),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",
                 v => { int n; if (!Whole(v, out n) || n < 0 || n > 2) return false; QualitySettings.vSyncCount = n; return true; },
                 () => QualitySettings.vSyncCount.ToString(Inv)),
