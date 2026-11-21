@@ -45,4 +45,31 @@ partial class DowngradeAssemblies
         rebind.Methods.Add(late);
         return count + 1;
     }
+
+    // Timeline root offsets (compat/Bugs.cs TimelineRoot, Unity6.cs): the AnimationOffsetPlayable stand-ins are
+    // pass-through AnimationMixerPlayables, and Timeline's AnimationOutputWeightProcessor.FindMixers takes every
+    // AnimationMixerPlayable for a mixer whose weight sum it writes into its parent each frame: a stand-in under a clip
+    // (weight 1 inside) then held that clip's weight in the track at 1, and every clip of a track played at once. Its
+    // GetPlayableType calls go to RubCompat.TimelineRoot.PlayableType, which names the stand-ins as no mixer (Unity 6's
+    // own offset playable isn't one), so the processor walks through them as it does there.
+    static int TimelineStandInsNotMixers(ModuleDefinition module)
+    {
+        TypeDefinition processor = module.GetType("UnityEngine.Timeline.AnimationOutputWeightProcessor");
+        if (processor == null) return 0;
+        int count = 0;
+        MethodReference replacement = null;
+        foreach (MethodDefinition method in processor.Methods.Where(m => m.Name == "FindMixers" && m.HasBody && m.Parameters.Count == 3))
+            foreach (Instruction call in method.Body.Instructions)
+            {
+                var called = call.Operand as MethodReference;
+                if ((call.OpCode != OpCodes.Call && call.OpCode != OpCodes.Callvirt) || called == null || called.Name != "GetPlayableType" ||
+                    called.DeclaringType.FullName != "UnityEngine.Playables.Playable")
+                    continue;
+                call.OpCode = OpCodes.Call;
+                call.Operand = replacement ?? (replacement = CompatMethod(module, "TimelineRoot", "PlayableType"));
+                count++;
+            }
+        if (count != 1) throw new System.Exception("AnimationOutputWeightProcessor.FindMixers: " + count + " GetPlayableType calls, expected 1");
+        return count;
+    }
 }

@@ -425,6 +425,14 @@ namespace RubCompat
             if (loopValue.HasValue) loopTime[handle] = loopValue.Value;
         }
 
+        // Playable.GetPlayableType in Timeline's AnimationOutputWeightProcessor.FindMixers (rewriter/Bugs.cs): the offset
+        // stand-ins are pass-through mixers, named here as no mixer (as Unity 6's AnimationOffsetPlayable isn't one).
+        public static Type PlayableType(ref Playable playable)
+        {
+            if (offsets.ContainsKey(playable.GetHandle())) return typeof(TimelineRoot);
+            return playable.GetPlayableType();
+        }
+
         // AnimationClip.hasGenericRootTransform (Unity6.cs): Timeline adds its offset playables only for clips with a
         // root curve.
         public static bool HasRoot(AnimationClip clip)
