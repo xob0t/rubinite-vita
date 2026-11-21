@@ -72,6 +72,7 @@ namespace RubCompat
         {
             if (installed) return;
             installed = true;
+            Perf5.Install(args);  // perf5
             censusEvery = System.Array.IndexOf(args, "-rub-render-census") < 0 ? -1f : RubFlags.Number(args, "-rub-render-census", 5f);
             staticSprites = RubFlags.Value(args, "-rub-static-sprites", "on", "off") == "on";
             grassShare = RubFlags.Value(args, "-rub-grass-share", "on", "off") == "on";
@@ -1163,6 +1164,40 @@ namespace RubCompat
         internal static string ReadHide()
         {
             return hideText;
+        }
+
+        //   -rub-resolution <w>x<h>|game   the back buffer's size (Screen.SetResolution), e.g. 720x408: the PS Vita's display
+        //                            scales a smaller frame buffer to the screen, and every layer the main camera draws costs
+        //                            (w*h)/(960*544) of its fill. Also a -rub-ab switch ('resolution=game/720x408').
+        static string resolutionText = "game";
+        static int gameWidth, gameHeight;
+
+        internal static void Install(string[] args)
+        {
+            gameWidth = Screen.width;
+            gameHeight = Screen.height;
+            string r = RubFlags.Value(args, "-rub-resolution");
+            if (r != null && r != "game" && !SetResolution(r)) Debug.Log("RUB_PERF5 resolution refused: '" + r + "' (want <w>x<h>, 64-960 x 64-544)");
+        }
+
+        internal static bool SetResolution(string value)
+        {
+            int w = gameWidth, h = gameHeight;
+            if (value != "game")
+            {
+                string[] parts = value.Split('x');
+                if (parts.Length != 2 || !int.TryParse(parts[0], out w) || !int.TryParse(parts[1], out h) || w < 64 || h < 64 || w > 1920 || h > 1088) return false;
+            }
+            Screen.SetResolution(w, h, Screen.fullScreen);
+            resolutionText = value;
+            Debug.Log("RUB_PERF5 resolution " + value + ": Screen.SetResolution(" + w + ", " + h + ") from " + Screen.width + "x" + Screen.height);
+            return true;
+        }
+
+        // what the screen is now: "game" while at the game's own size, else <w>x<h>
+        internal static string ReadResolution()
+        {
+            return Screen.width == gameWidth && Screen.height == gameHeight ? "game" : Screen.width + "x" + Screen.height;
         }
     }
 }
