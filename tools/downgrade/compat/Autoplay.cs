@@ -41,11 +41,12 @@ using UnityEngine.SceneManagement;
 // -rub-smoke [secs]       the bounds watchdog (also with monkey; secs: how long the fight runs, default 90). It arms
 //                         when the first fight starts: the arena is the union of the scene's CinemachineConfiner (and
 //                         Confiner2D) shapes plus 4 units (else 40 units around where the player and enemies are).
-//                         Then every frame, the player and every active enemy: outside the arena, a Rigidbody2D
-//                         faster than -rub-smoke-speed (default 60 units/s), or the player moved further in a frame
-//                         than that speed allows plus 3 units (deltaTime, so a slow-motion frame counts; enemies
-//                         teleport by design, Ghost to its puppets) is 'RUB_SMOKE FAIL' with the actor,
-//                         position, velocity, Animator clips and state, root motion, timeScale and deltaTime, and the
+//                         Then every frame, the player and every active enemy: outside the arena, or moved further
+//                         in the frame than -rub-smoke-speed (default 60 units/s) allows for its real (unscaled)
+//                         time plus 3 units (12 for enemies, which teleport by design: Ghost to its puppets) is
+//                         'RUB_SMOKE FAIL' with the actor,
+//                         position, velocity (x 1/timeScale in hit-stops by the game's design), Animator clips and
+//                         state, root motion, timeScale and deltaTime, and the
 //                         app quits. So does an exception or RUB_NRE once armed, and a fight that never starts in
 //                         secs + 150 s. 'RUB_SMOKE PASS' after secs of fight. tools/console/smoke.sh runs several.
 // -rub-autoplay-seed <n>  the schedule's seed (default 1): same seed, same sequence of decisions.
@@ -1579,7 +1580,10 @@ namespace RubCompat
                     if (c != null && !actors.Contains(c)) actors.Add(c);
                 }
             }
-            float dt = Time.deltaTime;
+            // Real time: the game drives its actors' bodies at velocity x 1/timeScale in its hit-stops (Actor.
+            // OnRebindAnimatorVelocity; TimeScaleManager scales fixedDeltaTime alike), so they keep their real-time
+            // speed there: a body's velocity says nothing, how far it went in this frame's real time does.
+            float dt = Time.unscaledDeltaTime;
             foreach (Component actor in actors)
             {
                 if (actor == null || !actor.gameObject.activeInHierarchy)
@@ -1596,11 +1600,11 @@ namespace RubCompat
                 Vector2 vel = body != null ? body.velocity : Vector2.zero;
                 float moved = seen ? ((Vector2)(pos - prev)).magnitude : 0f;
                 string why = null;
+                // enemies teleport by design (Ghost to its puppets): more room for them
+                float allowed = smokeSpeed * Mathf.Min(dt, 0.25f) + (actor == player ? 3f : 12f);
                 if (!arena.Contains((Vector2)pos)) why = "out of the arena";
-                else if (body != null && body.simulated && vel.magnitude > smokeSpeed) why = "velocity " + vel.magnitude.ToString("F0") + " > " + smokeSpeed.ToString("F0");
-                // the player only: enemies teleport by design (Ghost to its puppets); the throws come with a body speed
-                else if (actor == player && seen && dt > 0f && moved > smokeSpeed * dt + 3f)
-                    why = "moved " + moved.ToString("F1") + " in a frame (dt " + dt.ToString("F4") + ", over " + (smokeSpeed * dt + 3f).ToString("F1") + ")";
+                else if (seen && moved > allowed)
+                    why = "moved " + moved.ToString("F1") + " in a frame (" + (moved / Mathf.Max(dt, 0.001f)).ToString("F0") + " units/s real, unscaled dt " + dt.ToString("F3") + ", over " + allowed.ToString("F1") + ")";
                 if (why == null) continue;
                 SmokeEnd(false, why + " " + Describe(actor, pos, seen ? prev : pos, vel));
                 return;
@@ -1629,7 +1633,7 @@ namespace RubCompat
             if (current != null) line.Append(" gameAnim=").Append(current);
             object state = Get(actor, "state");
             if (state != null) line.Append(" state=").Append(state);
-            line.Append(" timeScale=").Append(Time.timeScale.ToString("F3")).Append(" dt=").Append(Time.deltaTime.ToString("F4"))
+            line.Append(" timeScale=").Append(Time.timeScale.ToString("F3")).Append(" dt=").Append(Time.deltaTime.ToString("F4")).Append(" unscaledDt=").Append(Time.unscaledDeltaTime.ToString("F3"))
                 .Append(" fixedDt=").Append(Time.fixedDeltaTime.ToString("F4")).Append(" player=").Append(stateName).Append(" t=").Append((now - smokeArmedAt).ToString("F1"))
                 .Append(" scene=").Append(sceneName).Append(" arena=").Append(Show(arena));
             return line.ToString();
