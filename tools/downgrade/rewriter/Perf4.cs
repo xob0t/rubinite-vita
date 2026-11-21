@@ -173,6 +173,36 @@ partial class DowngradeAssemblies
         return count;
     }
 
+    // Combustion_Debuff's ParticleSystem.isPlaying / particleCount (its Clear() runs every frame nobody burns) go through
+    // RubCompat.Perf4.BurnPlaying / BurnCount (-rub-burn-idle): no particle job sync while the particle's object is off.
+    static int RouteBurnParticles(ModuleDefinition module)
+    {
+        TypeDefinition burn = module.GetType("Combustion_Debuff");
+        if (burn == null) return 0;
+        Count("type Combustion_Debuff", 1);
+        MethodReference playing = null, count = null;
+        int n = 0;
+        foreach (MethodDefinition method in burn.Methods.Where(m => m.HasBody))
+            foreach (Instruction i in method.Body.Instructions)
+            {
+                var called = i.Operand as MethodReference;
+                if (called == null || (i.OpCode != OpCodes.Call && i.OpCode != OpCodes.Callvirt) || called.DeclaringType.FullName != "UnityEngine.ParticleSystem") continue;
+                if (called.Name == "get_isPlaying")
+                {
+                    i.OpCode = OpCodes.Call;
+                    i.Operand = playing ?? (playing = CompatMethod(module, "Perf4", "BurnPlaying"));
+                    n++;
+                }
+                else if (called.Name == "get_particleCount")
+                {
+                    i.OpCode = OpCodes.Call;
+                    i.Operand = count ?? (count = CompatMethod(module, "Perf4", "BurnCount"));
+                    n++;
+                }
+            }
+        return n;
+    }
+
     // a generic method the module already calls somewhere (its GenericInstanceMethod), by declaring type and name
     static MethodReference FindCalledGeneric(ModuleDefinition module, string declaringType, string name)
     {

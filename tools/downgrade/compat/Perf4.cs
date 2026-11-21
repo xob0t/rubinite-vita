@@ -46,6 +46,12 @@ using UnityEngine.SceneManagement;
 //                            contact.
 //   -rub-physics-mt-jobs n   With -rub-physics-mt on (Threads.cs): the job options' per-job counts set to n (Unity's
 //                            defaults split only large worlds), so a fight's few hundred contacts reach both workers.
+//   -rub-burn-idle on|off    Combustion_Debuff (the burning debuff, on the player and the bosses) calls Clear() every frame
+//                            nobody burns, and Clear reads its ParticleSystem's isPlaying and particleCount, which sync
+//                            the particle jobs; on Vita3K that is 17.8-22.8 ms of EyesTree's 25-32 ms of scripts a frame
+//                            (RUB_PROF, bot fighting), and perf3 saw 186 ms there in Nestling's collapse, blocked time. With
+//                            on, while the particle's GameObject is inactive (the state Clear leaves it in) those two
+//                            read "not playing, no particles" without touching the system (rewriter RouteBurnParticles).
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
 //   -rub-focus-throttle on|off  SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
@@ -74,7 +80,7 @@ namespace RubCompat
     public static class Perf4
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
-        static bool installed, prune, noInterp;
+        static bool installed, prune, noInterp, burnIdle;
         static string fpsMode = "game";
         static int fpsSets;
         internal static bool uiSplit;
@@ -94,6 +100,7 @@ namespace RubCompat
             uiSplit = RubFlags.Value(args, "-rub-ui-split", "off", "off") == "on";
             uiEvery = RubFlags.Number(args, "-rub-ui-dirty", 0f);
             noInterp = RubFlags.Value(args, "-rub-physics-interp", "game", "game") == "off";
+            burnIdle = RubFlags.Value(args, "-rub-burn-idle", "off", "off") == "on";
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -111,7 +118,7 @@ namespace RubCompat
             }
             int jobs = RubFlags.Int(args, "-rub-physics-mt-jobs", 0);
             if (jobs > 0) Jobs(jobs);
-            Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+            Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
@@ -154,6 +161,21 @@ namespace RubCompat
         }
 
         static int movedFrame = -1;
+
+        // -rub-burn-idle (rewriter RouteBurnParticles): Combustion_Debuff's ParticleSystem.isPlaying / particleCount
+        public static bool BurnPlaying(ParticleSystem ps)
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            if (burnIdle && ps != null && !ps.gameObject.activeInHierarchy) return false;
+            return ps.isPlaying;
+        }
+
+        public static int BurnCount(ParticleSystem ps)
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            if (burnIdle && ps != null && !ps.gameObject.activeInHierarchy) return 0;
+            return ps.particleCount;
+        }
 
         // -rub-fps: put the wanted vSyncCount / targetFrameRate back whenever anything else set them
         static void HoldFrameRate()
