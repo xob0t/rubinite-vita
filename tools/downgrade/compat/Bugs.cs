@@ -1385,7 +1385,6 @@ namespace RubCompat
             TimelineRoot.Configure(args);
             BugsWatch.Install(args);
             RippleGrab.Install(args);
-            RootMotionTest.Install(args);  // timing: -rub-rm-native-test (RootMotionTest.cs)
             pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");
             hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");

@@ -360,8 +360,6 @@ COMPAT_SOURCES = [
             'Phases',
             # timing: game time against the process and real-time clocks in each heartbeat.
             'GameSpeed',
-            # timing: Unity's native root-motion velocity under Time.timeScale (-rub-rm-native-test).
-            'RootMotionTest',
             'TextCore',
             'Unity6',
             # FMOD Studio on Unity's audio (docs/audio.md): FMOD for Unity's P/Invokes call FmodNative.
