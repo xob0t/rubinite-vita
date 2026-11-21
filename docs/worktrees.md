@@ -18,6 +18,10 @@ uv run tools/downgrade/lock.py status   # the same holders as in the main checko
 
 `uv run` makes the worktree its own `.venv` the first time, which takes a few seconds.
 
+Keep the worktree's path at 72 characters or fewer.
+IL2CPP reads Unity's files through the tree's own `tools/external` junction, unresolved, so the tree's path is the one it is held to (`common.MAX_ROOT`; [build.md](build.md#when-something-fails)).
+T3's worktrees, `C:\Users\admin\.t3\worktrees\rubinite-vita\t3-xxxxxxxx-xxxxxxxxxxxxxxxx`, are 71.
+
 To remove it, take the junctions away first, then the tree:
 
 ```bash

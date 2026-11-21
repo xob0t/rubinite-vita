@@ -63,6 +63,7 @@ from common import (
     finish_deleting,
     mono_cecil,
     replace_path,
+    root_too_long,
     unity_files,
 )
 from rich.text import Text
@@ -807,6 +808,10 @@ def main():
         args.vita = True
     setup = Setup(args)
     targets = [t for t, on in (('vita', args.vita), ('il2cpp', args.il2cpp)) if on] or ['windows']
+    # Before the downloads: --vita extracts Unity's files into tools/external, and IL2CPP can't read them from a
+    # deeper folder (common.MAX_ROOT).
+    if args.vita and not args.unity and (problem := root_too_long(extracting=True)):
+        progress.fail(f'setup.py: {problem}')
     if not args.dry_run:  # what an interrupted extraction or delete left, so nothing half there is trusted
         finish_deleting(EXTERNAL, WORK)
     setup.python()

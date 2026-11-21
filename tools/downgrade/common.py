@@ -24,6 +24,21 @@ from rich.text import Text
 truststore.inject_into_ssl()
 
 
+def no_crash_dialogs():
+    """Turn off Windows' crash dialogs for this process and the tools it starts, which inherit its error mode. A tool
+    that crashes then exits, and its error goes to its log and the build's output. Without this, il2cpp.exe's unhandled
+    PathTooLongException (root_too_long) showed "has stopped working" and the build waited behind the dialog."""
+    if sys.platform == 'win32':
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
+        kernel32.SetErrorMode(kernel32.GetErrorMode() | 0x0001 | 0x0002)
+
+
+no_crash_dialogs()
+
+
 def registry_env(name, scope):
     """A variable as stored for the user ('user') or the machine ('machine'), or None."""
     import winreg
@@ -164,6 +179,35 @@ def editor_data(version):
     installed editor's (the same files)."""
     extracted = unity_files(version) / 'Editor' / 'Data'
     return extracted if extracted.exists() else editor_folder(version) / 'Data'
+
+
+# Unity 2018.2's il2cpp.exe is a 32-bit .NET Framework program held to Windows' 260-character path limit (259
+# characters and the terminating NUL), whatever Windows' LongPathsEnabled says. Before it compiles, it hashes every
+# header of the PS Vita plugin's libil2cpp (FileHashProvider.HashOfAllIncludableFilesInDirectory), and this one is the
+# longest file il2cpp reads or writes, 186 characters below the repository's folder (Nov 2026; the generated C++ and the
+# object cache under work/builder/il2cpp reach 98). From a deeper folder il2cpp.exe throws PathTooLongException ("The
+# specified output path is too long to write generated files" in work/builder/il2cpp/il2cpp.log) and exits 0xE0434352.
+# A worktree reaches Unity's files through its tools/external junction, unresolved, so its own folder is what counts.
+LONGEST_IL2CPP_FILE = (
+    r'tools\external\unity-2018.2.19f1\Editor\Data\PlaybackEngines\PSP2Player\Tools\il2cpp\libil2cpp\include'
+    r'\icalls\mscorlib\System.Runtime.InteropServices.WindowsRuntime\UnsafeNativeMethods.h'
+)
+MAX_PATH = 259
+MAX_ROOT = MAX_PATH - len('\\' + LONGEST_IL2CPP_FILE)  # 72
+
+
+def root_too_long(extracting=False, root=None):
+    """What to tell the user when the repository's folder is too deep for IL2CPP, or ''. It matters only when Unity's
+    files are in the repository (tools/external, which setup.py --vita extracts: extracting); an installed editor's
+    files are under %LOCALAPPDATA%, and then the folder's length doesn't matter."""
+    root = root or ROOT
+    if len(str(root)) <= MAX_ROOT or not (extracting or unity_files(TARGET).exists()):
+        return ''
+    return (
+        f"This folder's path is {len(str(root))} characters long:\n  {root}\n"
+        f"The PS Vita build needs {MAX_ROOT} or fewer: Unity's IL2CPP can't open files with a longer path. "
+        r'Move the whole folder to a short path such as C:\rubinite and run it again there.'
+    )
 
 
 def editor_exe(version):
