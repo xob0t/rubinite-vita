@@ -405,6 +405,7 @@ namespace RubCompat
                 sensors.Clear();
                 tutorial = null;
                 nextTutorialScan = 0f;
+                tutorialEnded = tutorialEndLogged = false;
             }
             player = null;
             target = null;
@@ -469,11 +470,11 @@ namespace RubCompat
                 target = tutorialTarget != null ? tutorialTarget : PickTarget(level);
                 if (target == null && now >= nextExploreLog && (mode != Mode.Tutorial || tutorial == null || tutorialEnded)) LogNoTarget(level);
                 approachSteered = false;
-                if (target == null && mode != Mode.Walk && !cutscene && canMove)
+                if (tutorialGoal.HasValue && !cutscene && canMove) SteerTo(tutorialGoal.Value, master);  // the master or the dummy, whatever else is about
+                else if (target == null && mode != Mode.Walk && !cutscene && canMove)
                 {
                     Vector2 goal;
-                    if (tutorialGoal.HasValue) SteerTo(tutorialGoal.Value, null);
-                    else if (ExploreGoal(out goal)) SteerTo(goal, null);
+                    if (ExploreGoal(out goal)) SteerTo(goal, null);
                     else Sweep();
                 }
                 if (target != null) ReadTarget(attr);
@@ -583,7 +584,7 @@ namespace RubCompat
             lastBossHP = hp;
             // dead, not just gone for a while (Ghost's vanishing): HP at 0 or isDead, after the bot fought it
             bool alive = Alive(boss), died = hp <= 0f || enDead != null && Equals(enDead.Get(boss), true);
-            bool fell = bossWasAlive && !alive && died && startHPs.ContainsKey(boss.GetInstanceID());
+            bool fell = bossWasAlive && !alive && died;
             bossWasAlive = alive;
             if (fell && !bossWon)
             {
@@ -1127,7 +1128,12 @@ namespace RubCompat
             }
             if (tutorial == null || !tutorial.gameObject.activeInHierarchy)
             {
-                if (tutorial != null && !tutorialEndLogged) TutorialEnd();
+                // TutorialFinish turns the system off once the witch's area is open: the plain Explore from here
+                if (tutorial != null)
+                {
+                    tutorialEnded = true;
+                    if (!tutorialEndLogged) TutorialEnd();
+                }
                 return;
             }
             for (int i = 0; i < LessonArrays.Length && lesson < 0; i++)
