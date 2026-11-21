@@ -775,6 +775,8 @@ The 19:49 build (root motion on) is the new baseline (rubinite-critical (5), wor
 | EyesTreeLevel | 19.1 | 52.3 | 68.8 | 160 | 1620 | 97.3 % |
 | PlagueRootLevel | 13.6 | 73.5 | 130 | 180 | 379 | 100 % |
 
+On this build the bosses leave the arena (root motion carries them through the walls: emu (4), 21:15), so a run's fight frames are partly a boss far away. `work/perf4/fightq.py` counts the RUB_AUTOPLAY beats with the target within 8 units: on the 18:15 build 85-100 % in every fight; on 19:49 Ghost 83 %, Beast 34 %, Nestling 51 %, EyesTree 96 %, PlagueRoot 85 %, F1 26 %, F2 41 %. The Beast and Nestling rows and F1/F2 below are therefore rough; EyesTree and PlagueRoot stand. perf4's batch runs every fight with `-rub-root-motion off` and a baseline of its own.
+
 Physics in Nestling's fight, against that baseline:
 
 | Run | ms | p95 | p99 | worst | over 33 ms | Physics2DFixedUpdate |
