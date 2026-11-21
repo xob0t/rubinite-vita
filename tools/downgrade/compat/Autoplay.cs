@@ -15,7 +15,8 @@ using UnityEngine.SceneManagement;
 //                         PlayerActions; nothing in the game's code changes. The real pad still works on the PS Vita
 //                         (the bot's presses are added to it).
 //   fight (default): in a level, walks to what starts the fight, then fights the target (LevelManager.boss, else the
-//                         nearest live enemy; KingCore's puppet QueenCore before the king), steering around walls:
+//                         nearest live enemy; KingCore's puppet QueenCore before the king; PlagueRootCore's snakes,
+//                         and any boss's parts once it takes no damage), steering around walls:
 //                         attack combos (Square), dodges every 2-4 s (Cross), aims (R held) and shoots (Circle),
 //                         critical strikes (L) after aiming, heals (D-pad up) under 55 % HP. The game has no jump.
 //                         Cutscenes and dialogue: Cross and Square (Triangle while talking) every 0.7 s.
@@ -692,6 +693,41 @@ namespace RubCompat
         Component lastTarget;
         static Type enemyType;
         static readonly string[] Proxies = { "queen" };
+        // Bosses never hit themselves: PlagueRootCore (5 HP) loses one per PlagueRootBodyManager (a snake) killed.
+        static readonly string[] Indirect = { "PlagueRootCore" };
+        static readonly string[] PartLinks = { "user", "king" };
+
+        // The boss's parts: live enemies whose user/king is the boss (PlagueRoot's snakes, the king's arms).
+        Component NearestPart(Component of)
+        {
+            Component best = null;
+            float bestDistance = float.MaxValue;
+            Vector3 from = player.transform.position;
+            foreach (UnityEngine.Object o in scanned)
+            {
+                var enemy = o as Component;
+                if (enemy == null || enemy == of || !Usable(enemy)) continue;
+                bool part = false;
+                foreach (string link in PartLinks)
+                    if (Get(enemy, link) as Component == of) part = true;
+                if (!part) continue;
+                float d = (enemy.transform.position - from).sqrMagnitude;
+                if (d < bestDistance)
+                {
+                    bestDistance = d;
+                    best = enemy;
+                }
+            }
+            return best;
+        }
+
+        void ScanEnemies()
+        {
+            if (now < nextScan) return;
+            nextScan = now + 2f;
+            if (enemyType == null) enemyType = FindType("EnemyCoreBase");
+            if (enemyType != null) scanned = FindObjectsOfType(enemyType);
+        }
 
         bool Usable(Component enemy)
         {
@@ -724,6 +760,12 @@ namespace RubCompat
                     var proxy = Get(boss, name) as Component;
                     if (Usable(proxy) && Alive(boss)) return proxy;
                 }
+            if (Alive(boss) && (!Usable(boss) || Array.IndexOf(Indirect, boss.GetType().Name) >= 0))
+            {
+                ScanEnemies();
+                Component part = NearestPart(boss);
+                if (part != null) return part;
+            }
             if (Usable(boss)) return boss;
             object manager = lmEnemyManager == null ? null : lmEnemyManager.Get(level);
             var list = manager == null || emEnemies == null ? null : emEnemies.Get(manager) as IList;
@@ -732,12 +774,7 @@ namespace RubCompat
             if (best != null) return best;
             if (Alive(boss) || now - phaseSince > 5f || phase == Phase.Fight)
             {
-                if (now >= nextScan)
-                {
-                    nextScan = now + 2f;
-                    if (enemyType == null) enemyType = FindType("EnemyCoreBase");
-                    if (enemyType != null) scanned = FindObjectsOfType(enemyType);
-                }
+                ScanEnemies();
                 best = Nearest(scanned, null, ref bestDistance);
                 if (best != null) return best;
             }
