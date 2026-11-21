@@ -3,6 +3,7 @@
 //   -rub-root-motion-file <path>  test builds: the root curve table from a file (else Resources RubBugs/RootMotion).
 //   -rub-timeline-root on|off (default on) TimelineRoot below: the timelines' root offsets (cutscene walks end where
 //                     Unity 6 puts them); -rub-timeline-root-log for RUB_TLROOT lines of what it writes.
+//   -rub-ripple-grab off|game (PS Vita default off) RippleGrab below: PlagueRoot's grab-distortion ripples ([G] black blob).
 //   -rub-bugs-probe   RUB_BUGS lines: the player's and the training dummies' root motion (Animator.velocity,
 //                     deltaPosition, hasRootMotion, Actor.velocity, Rigidbody2D.velocity) every frame while the player
 //                     dashes or a DimonCore swings, and a census of the Animators that have an OnAnimatorMove script.
@@ -919,6 +920,65 @@ namespace RubCompat
         }
     }
 
+    // [G] PlagueRoot's black blob (rubinite-bugs (3)). The water ripples around the snake and the splashes are particles
+    // on Game/Distortion_NamedGrab, which draws texture * the named grab _PlagueRootGrabTexture, opaque (alpha 1). On
+    // Vita3K that grab comes out black, so every ripple is a black disc and together they make the blob (gone with the
+    // ripples hidden: -rub-hide 'Ripple_DistortionFX@'). Whether the console's grab is black too isn't known yet;
+    // either way the grab is a full-screen copy each frame the ripples draw. With off (PS Vita default) those materials
+    // go onto Sprites/Default with a clear tint: the ripples draw nothing (their distortion is a few pixels' shift of
+    // the water), and no grab happens. Materials are swapped at each scene load and 2 s and 10 s after it (the pools'
+    // splashes share the scene's materials).
+    //   -rub-ripple-grab off|game   (PS Vita default off; game elsewhere)
+    public class RippleGrab : MonoBehaviour
+    {
+        const string ShaderName = "Game/Distortion_NamedGrab";
+        static RippleGrab instance;
+        float[] checks = new float[0];
+        int swapped;
+
+        internal static void Install(string[] args)
+        {
+            string mode = RubFlags.Value(args, "-rub-ripple-grab", "off", "game");
+            Debug.Log("RUB_RIPPLE grab " + mode);
+            if (mode != "off" || instance != null) return;
+            var go = new GameObject("RubRippleGrab");
+            DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideInHierarchy;
+            instance = go.AddComponent<RippleGrab>();
+            UnityEngine.SceneManagement.SceneManager.sceneLoaded += (scene, loadMode) =>
+            {
+                float now = Time.unscaledTime;
+                instance.checks = new[] { now, now + 2f, now + 10f };
+            };
+        }
+
+        void Update()
+        {
+            for (int i = 0; i < checks.Length; i++)
+            {
+                if (checks[i] < 0f || Time.unscaledTime < checks[i]) continue;
+                checks[i] = -1f;
+                Swap();
+            }
+        }
+
+        void Swap()
+        {
+            Shader plain = Shader.Find("Sprites/Default");
+            if (plain == null) return;
+            int n = 0;
+            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+            {
+                if (m == null || m.shader == null || m.shader.name != ShaderName) continue;
+                m.shader = plain;
+                m.SetColor("_Color", new Color(0f, 0f, 0f, 0f));
+                n++;
+            }
+            swapped += n;
+            if (n > 0) Debug.Log("RUB_RIPPLE " + n + " " + ShaderName + " materials onto Sprites/Default, clear (" + swapped + " so far)");
+        }
+    }
+
     public class Bugs : MonoBehaviour
     {
         static bool probe;
@@ -976,6 +1036,7 @@ namespace RubCompat
             RootMotion.Configure(args);
             TimelineRoot.Configure(args);
             BugsWatch.Install(args);
+            RippleGrab.Install(args);
             pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");
             hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");
