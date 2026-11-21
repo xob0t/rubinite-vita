@@ -127,6 +127,33 @@ partial class DowngradeAssemblies
         return count + topdown + direct;
     }
 
+    // Knockback friction at low frame rates (timing, compat/Bugs.cs RootMotion.FrictionStep): RigidbodyTopdown.Process
+    // decays its force velocity (hits, recoil, knockback) by forceVelocity -= forceVelocity * friction * Time.deltaTime
+    // once a frame. With friction 16, a frame over 1/16 s reverses the force and one over 1/8 s makes it grow (x -2.9 at
+    // Vita3K's 0.244 s frames, x -4.3 at a 0.333 s stall): a slash's 6 u/s recoil reached 734 u/s in a few frames and the
+    // player moved 21 units in one (timing's PlagueRoot fight smoke). Its Time.deltaTime read goes through
+    // RubCompat.RootMotion.FrictionStep(friction), which caps it at 1 / friction: the force stops at zero instead.
+    static int RouteForceFriction(ModuleDefinition module)
+    {
+        TypeDefinition topdown = module.GetType("RigidbodyTopdown");
+        if (topdown == null) return 0;
+        MethodDefinition process = topdown.Methods.Single(m => m.Name == "Process" && !m.HasParameters);
+        FieldDefinition friction = topdown.Fields.Single(f => f.Name == "friction");
+        MethodReference step = CompatMethod(module, "RootMotion", "FrictionStep");
+        ILProcessor il = process.Body.GetILProcessor();
+        var reads = process.Body.Instructions.Where(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).Name == "get_deltaTime" && ((MethodReference)i.Operand).DeclaringType.Name.EndsWith("Time")).ToList();
+        if (reads.Count != 1)
+            throw new System.Exception("RigidbodyTopdown.Process: " + reads.Count + " Time.deltaTime reads, expected 1 (the friction's)");
+        // call get_deltaTime -> ldarg.0; ldfld friction; call FrictionStep(float)
+        Instruction read = reads[0];
+        il.InsertBefore(read, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(read, il.Create(OpCodes.Ldfld, friction));
+        read.Operand = step;
+        Count("RigidbodyTopdown.Process FrictionStep", 1);
+        return 1;
+    }
+
     // Timeline root offsets (compat/Bugs.cs TimelineRoot, Unity6.cs): the AnimationOffsetPlayable stand-ins are
     // pass-through AnimationMixerPlayables, and Timeline's AnimationOutputWeightProcessor.FindMixers takes every
     // AnimationMixerPlayable for a mixer whose weight sum it writes into its parent each frame: a stand-in under a clip

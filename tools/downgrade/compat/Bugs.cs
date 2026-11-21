@@ -83,7 +83,9 @@ namespace RubCompat
             // timing: with real units the rescale has nothing to undo (and would cut a right velocity to 2 %)
             physicsFix = RubFlags.Value(args, "-rub-rm-physics", realUnits ? "off" : "on", realUnits ? "off" : "on") == "on";
             avatarMode = RubFlags.Value(args, "-rub-rm-avatar");
-            Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + " units " + (realUnits ? "real" : "game") + " physics-step rescale " + (physicsFix ? "on" : "off") + (file != null ? " (table from " + file + ")" : "") + (logOver >= 0f ? " log over " + logOver : ""));
+            frictionCap = RubFlags.Value(args, "-rub-friction-cap", "on", "on") == "on";
+            Debug.Log("RUB_ROOTMOTION " + (on ? "on" : "off") + " units " + (realUnits ? "real" : "game") + " physics-step rescale " + (physicsFix ? "on" : "off") +
+                      " friction cap " + (frictionCap ? "on" : "off") + (file != null ? " (table from " + file + ")" : "") + (logOver >= 0f ? " log over " + logOver : ""));
             RootMotionWatch.Install(args);
         }
 
@@ -406,7 +408,27 @@ namespace RubCompat
         public static void SetVelocity(Rigidbody2D body, Vector2 velocity, Vector2 animation, Component actor)
         {
             body.velocity = velocity;
+            if (logOver >= 0f && velocity.magnitude > logOver && fastLogged < 400)
+            {
+                // timing: what makes a body fast: the root-motion part (Actor's) or the rest (move + force + push + other)
+                fastLogged++;
+                Debug.Log("RUB_RMVEL f" + Time.frameCount + " " + RubPath(body.transform) + " v=" + velocity.ToString("F1") + " root=" + animation.ToString("F1") +
+                          " rest=" + (velocity - animation).ToString("F1") + " ts=" + Time.timeScale.ToString("F3") + " dt=" + Time.deltaTime.ToString("F3") +
+                          " udt=" + Time.unscaledDeltaTime.ToString("F3"));
+            }
             Note(body, animation, actor);
+        }
+
+        // timing (rewriter RouteForceFriction): RigidbodyTopdown.Process's Time.deltaTime in its force decay
+        // (forceVelocity -= forceVelocity * friction * dt), at most 1 / friction, so a long frame takes the force to zero
+        // instead of reversing it and growing it (friction 16: frames over 0.0625 s reverse it, over 0.125 s grow it).
+        //   -rub-friction-cap on|off   (default on; off: the game's)
+        static bool frictionCap = true;
+
+        public static float FrictionStep(float friction)
+        {
+            float dt = Time.deltaTime;
+            return frictionCap && friction > 0f && dt * friction > 1f ? 1f / friction : dt;
         }
 
         // PlayerTrackingKnife, ShellCore, ThrowingKnife2: rigidbody.velocity = actor.velocity.
