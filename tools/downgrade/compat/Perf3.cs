@@ -11,7 +11,7 @@ using UnityEngine.SceneManagement;
 // later work through Application.onBeforeRender, once a frame.
 //
 // Cuts (each its flag; the PS Vita's default first):
-//   -rub-fire baked|game     The candle and ground flames' shader graph (Shader Graphs/Fire) computes three octaves of
+//   -rub-fire baked|game     (baked on the PS Vita) The candle and ground flames' shader graph (Shader Graphs/Fire) computes three octaves of
 //                            integer-hash noise per pixel (~200 instructions); the game's Switch build swapped it for
 //                            its twin Shader Graphs/Fire_BakedNoise, one lookup in FireNoise_Baked (FireBakedNoiseRenderers,
 //                            FireFXController.GetBakedNoiseMaterial; compiled out of the PC build). With baked, every
@@ -34,6 +34,10 @@ using UnityEngine.SceneManagement;
 //                            checks every nth frame, staggered: a light that fades out is skipped up to n-1 frames later,
 //                            one that fades in from 0 drawn up to n-1 frames later, at an alpha near 0 (rewriter
 //                            ThrottleBlendChecks).
+//   -rub-max-step <s>        Time.maximumDeltaTime (an experiment: fewer physics steps in a slow frame; game time slows
+//                            below 1/s fps).
+//   -rub-caustics off|game   Shader Graphs/WaterCaustic renderers off (the Switch build's choice, PlagueRootCausticDisable);
+//                            off on the PS Vita. MasterLevel's full-screen caustic: Vita3K 88 -> 19 ms, same picture.
 // Probes (off unless given):
 //   -rub-combustion <m>      nosub|rect|noshape|off: Combustion_Debuff's fire particle without its sub-emitters, on a
 //                            rectangle shape, without a shape, or never on; burn: the player kept on fire (Normal).
@@ -53,7 +57,7 @@ namespace RubCompat
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static bool installed;
-        internal static bool bakedFire, grassMerge;
+        internal static bool bakedFire, grassMerge, causticsOff;
         static int blendEvery = 1, blendCalls;
         static Regex hide;
         static int particleEvery, canvasEvery;
@@ -64,7 +68,9 @@ namespace RubCompat
         {
             if (installed) return;
             installed = true;
-            bakedFire = RubFlags.Value(args, "-rub-fire", "game", "game") == "baked";
+            // baked on the PS Vita: NestlingLevel's burning fight 252 -> 52 ms, before the fight 46 -> 39 ms (console, 15:08 build, idle)
+            bakedFire = RubFlags.Value(args, "-rub-fire", "baked", "game") == "baked";
+            causticsOff = RubFlags.Value(args, "-rub-caustics", "off", "game") == "off";  // off on the PS Vita (the Switch's choice)
             grassMerge = RubFlags.Value(args, "-rub-grass-merge", "off", "off") == "on";
             blendEvery = Mathf.Max(1, RubFlags.Int(args, "-rub-blend-check-every", RubFlags.Vita ? 4 : 1));
             string hidePattern = RubFlags.Value(args, "-rub-hide");
@@ -72,11 +78,19 @@ namespace RubCompat
             particleEvery = RubFlags.Int(args, "-rub-particles", 0);
             Particles.mode = RubFlags.Value(args, "-rub-combustion", "game", "game");
             canvasEvery = RubFlags.Int(args, "-rub-canvases", 0);
+            // -rub-max-step <s>: Time.maximumDeltaTime (the project's 0.333 lets a 45 ms frame run ~3 physics steps at the
+            // levels' 0.016 fixed step, which makes the frame longer still); off unless given
+            float maxStep = RubFlags.Number(args, "-rub-max-step", 0f);
+            if (maxStep > 0f)
+            {
+                Time.maximumDeltaTime = maxStep;
+                Debug.Log("RUB_PERF3 maximum delta time " + maxStep.ToString("F3", Inv) + " s");
+            }
             if (canvasEvery > 0) nextCanvases = canvasEvery;
-            Debug.Log("RUB_PERF3 fire " + (bakedFire ? "baked" : "game") + ", grass " + (grassMerge ? "merged" : "game") +
+            Debug.Log("RUB_PERF3 fire " + (bakedFire ? "baked" : "game") + ", grass " + (grassMerge ? "merged" : "game") + ", caustics " + (causticsOff ? "off" : "game") +
                       ", blend checks every " + blendEvery + " frames" + (hide != null ? ", hiding '" + hidePattern + "'" : ""));
             if (particleEvery > 0) nextParticles = particleEvery;
-            if (!bakedFire && !grassMerge && hide == null && particleEvery <= 0 && canvasEvery <= 0 && Particles.mode == "game") return;
+            if (!bakedFire && !grassMerge && !causticsOff && hide == null && particleEvery <= 0 && canvasEvery <= 0 && Particles.mode == "game") return;
             SceneManager.sceneUnloaded += scene => GrassMerge.Unloaded(scene);
             SceneManager.sceneLoaded += SceneLoaded;
             Application.onBeforeRender += Tick;
@@ -86,7 +100,7 @@ namespace RubCompat
         {
             internal Scene scene;
             internal float at;
-            internal bool fire, hide, grass;
+            internal bool fire, hide, grass, caustics;
             internal int tries;
         }
 
@@ -97,7 +111,8 @@ namespace RubCompat
         {
             if (bakedFire) FireScene(scene, "load");
             float now = Time.realtimeSinceStartup;
-            pending.Add(new Pending { scene = scene, at = now + 2f, fire = bakedFire, hide = hide != null, grass = grassMerge && scene.name != "SceneTransition" });
+            pending.Add(new Pending { scene = scene, at = now + 2f, fire = bakedFire, hide = hide != null, grass = grassMerge && scene.name != "SceneTransition", caustics = causticsOff });
+            if (causticsOff) pending.Add(new Pending { scene = scene, at = now + 6f, caustics = true });
             if (hide != null) pending.Add(new Pending { scene = scene, at = now + 5f, hide = true });
             if (hide != null) nextHide = now + 15f;
         }
@@ -112,6 +127,7 @@ namespace RubCompat
                 pending.RemoveAt(i);
                 if (!p.scene.isLoaded) continue;
                 if (p.fire) { FireScene(p.scene, "+2s"); FireCombustion(); }
+                if (p.caustics) HideCaustics(p.scene);
                 // render's grass share (Render.cs, a second after the load in scaled time) must have run first: the runs
                 // need one material; on a slow start it hasn't, so look again 2 s later (5 times at most)
                 if (p.grass && !GrassMerge.Scene(p.scene, p.tries >= 4) && p.tries < 4)
@@ -287,6 +303,29 @@ namespace RubCompat
                 }
             }
             if (fields + rends > 0) Debug.Log("RUB_PERF3 fire: " + found + " Combustion_Debuff, " + fields + " material fields and " + rends + " renderers baked");
+        }
+
+        // ---- -rub-caustics off ----
+        // Shader Graphs/WaterCaustic (MasterLevel's caustic sprite, PlagueRoot's water) is a per-pixel noise graph; the game's
+        // Switch build hid every sprite with it (PlagueRootCausticDisable, hideOnSwitch). Off: those renderers are turned off,
+        // on or off, 2 s and 6 s after a scene loads.
+        static void HideCaustics(Scene scene)
+        {
+            if (!scene.isLoaded) return;
+            int n = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                root.GetComponentsInChildren(true, renderers);
+                foreach (Renderer r in renderers)
+                {
+                    Material m = r.sharedMaterial;
+                    if (!r.enabled || m == null || m.shader == null || m.shader.name != "Shader Graphs/WaterCaustic") continue;
+                    r.enabled = false;
+                    n++;
+                }
+            }
+            renderers.Clear();
+            if (n > 0) Debug.Log("RUB_PERF3 " + scene.name + ": " + n + " caustic renderers off");
         }
 
         // ---- -rub-hide ----

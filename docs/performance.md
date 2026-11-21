@@ -139,6 +139,30 @@ What the player gives up with the defaults: Bloom's glow on the HDR sprites, the
 ## Measuring
 
 The console run this asks for is in the log of `work/HANDOFF.md` (CONSOLE REQUEST).
+
+### Fight load (`-rub-autoplay`)
+
+A scene's frame rate counts only under fight load: a scripted player fighting the boss, with the boss on screen.
+Numbers taken with no input are marked "idle, no input": the player stands, usually before or outside the fight.
+
+`-rub-autoplay` (`compat/Autoplay.cs`) is that player. The rewriter pass `AutoplayPad` (`rewriter/Autoplay.cs`) points the native pad device's reads (`InControl.RubVitaInputDevice.Update`: 14 `Input.GetKey` calls and both sticks) at `RubCompat.Autoplay`. That code returns the real pad unless the flag is given, and adds the bot's presses to it when it is. The game therefore sees ordinary presses through InControl, and nothing in its own code changes.
+
+| Flag | What it does |
+| --- | --- |
+| `-rub-autoplay [fight]` | In a level, the bot first walks to what starts the fight: the level's `PlayerSensorCondition` triggers, then the boss's place, then `bossAppearPoint`, steering around walls with 2D raycasts. It then fights the target, which is `LevelManager.boss`, else the nearest live enemy. A target that takes no damage for 8 s within reach is left for another one (PlagueRoot's core, which takes none, gives way to its body segments). Fighting means attack combos (Square), a dodge every 2-4 s (Cross; across, away from or through the boss), aiming with R held toward the boss and then shooting (Circle), critical strikes (L) after aiming, healing (D-pad up) under 55 % HP when there are bottles, and short moves around the arena. While the game is in cutscene mode, or the player can't move or is hidden, it presses Cross and Square every 0.7 s. The game has no jump. |
+| `-rub-autoplay walk` | Walks left and right, a little up or down every other leg, for the hub. |
+| `-rub-autoplay-seed <n>` | Seeds the schedule (default 1). |
+| `-rub-god` | Turns off the level's own "can die" switch (`LevelManager.enableDead`, which the tutorial also uses). Puts the player's HP back to full when it falls under 45 %, and the level boss's back to 40 % of its start when it falls under 20 %. A run then stays in the fight for as long as it lasts. Each refill is counted (`god`, `bossfloor`). With the switch off, fire's direct hits don't land; the burning debuff still does. |
+
+`RUB_AUTOPLAY` lines: one at the start, one at each phase change (wait, cutscene, explore, fight, walk), and one every 5 s. The 5 s line counts the events since the last line and gives the damage dealt, the player's HP, state and position, and the target's type, HP, starting HP and distance.
+
+Frame-time distribution (`FrameStats` in `Autoplay.cs`, called from Diag):
+- Each heartbeat adds `p50`, `p95`, `p99` (ms) and `over16`, `over33`, `over50`. These count frames that missed 1, 2, or 3 or more vsyncs, meaning longer than 20.8, 37.5 and 54.2 ms; the extra quarter frame absorbs the timer's jitter around 16.7 ms. With `-rub-autoplay` the heartbeat also adds `fightFrames`.
+- At `-rub-quit-after` (or `Application.quitting`), two `RUB_FRAMES` lines report the whole run and the fight alone. The fight total counts only the frames while the bot fights a live target (with walk, while it walks): fps, average ms, the percentiles, worst, the over-budget counts and their percentages.
+- The histograms are fixed (0.1 ms bins up to 100 ms, then 10 ms bins up to 2 s), so nothing is allocated per frame.
+
+`work/autoplay/fights.py <logs>` makes the fight table. The console batch is `work/autoplay/console-batch.sh`. Windows checks run on `work/memperf/Player2` (`work/autoplay/win.sh`), which needs `-rub-autosim2d` because that player's own data predates the Physics2D fix. EyesTreeLevel isn't in that player.
+
 Each comparison is a run with one flag at the game's value against one with the defaults, in the same fight, with `-rub-heartbeat 5 -rub-phases`: the heartbeat's `ms=` and `fps=`, and Phases' `PostLateUpdate.FinishFrameRendering` (rendering and the wait for vsync), `Update.ScriptRunBehaviourUpdate` and `PreLateUpdate.ScriptRunBehaviourLateUpdate`.
 `-rub-gpu-mhz 166` against 222 tells a GPU-bound frame from a CPU-bound one (Butcher's frames didn't change: all main thread).
 `-rub-visible-top` adds what is on screen by name and shader (RUB_VISIBLE, RUB_COVER), which the survey can't know; its own scan makes those seconds slow, so not in the timing runs.
@@ -396,6 +420,7 @@ Next steps, depending on what the console shows:
 | Scene | free LPDDR, 04:26 | free LPDDR, 07:02 | lowest during the load | allocMB / reservedMB | GC heap used / size |
 | --- | --- | --- | --- | --- | --- |
 | GhostLevel | 15-16 | 60-61 | 57 | 100.5 / 121.1 | 45.4 / 54.0 |
+| MasterLevel | 132 ms | the GPU (173 ms at 166 MHz, main thread 15 %) | the 103 ms in ParticleSystemBeginUpdateAll is the main thread waiting; 9.5 screens of cover, so one dear pixel shader: the full-screen `Shader Graphs/WaterCaustic` (`-rub-caustics off`) |
 | NamelessChurch (hub) | 0 | 45-54 | 41 | 104.4 / 126.6 | 53.1 / 54.0 |
 | BeastLevel | 11 | 55 | | 103.7 / 124.0 | |
 | NestlingLevel | 27 | 69 | | 90.6 / 110.4 | |
@@ -645,12 +670,46 @@ The game's Switch build swapped the ground flames to its twin `Shader Graphs/Fir
 
 | Flag | What | PS Vita default |
 |---|---|---|
-| `-rub-fire baked\|game` | every renderer with a `Shader Graphs/Fire` material gets a baked twin (its values, the template's noise texture) at scene loads and 2 s later, and so do Combustion_Debuff's six fire materials (fields and renderers) and the DontDestroyOnLoad scene | game until measured |
+| `-rub-fire baked\|game` | every renderer with a `Shader Graphs/Fire` material gets a baked twin (its values, the template's noise texture) at scene loads and 2 s later, and so do Combustion_Debuff's six fire materials (fields and renderers) and the DontDestroyOnLoad scene. Console (15:08 build, idle, run122 vs run123): NestlingLevel before the fight 46.4 -> 38.6 ms (p95 51 -> 43), the burning fight 252 -> 51.7 ms (p95 290 -> 55) | baked |
 | `-rub-grass-merge on\|off` | runs of static 2DxFX grass sprites as one mesh each (Beast's main camera 172 -> 130 renderers on Windows, same picture) | off until measured |
+| `-rub-caustics off\|game` | `Shader Graphs/WaterCaustic` renderers off, 2 s and 6 s after a load: the game's Switch build hid them too (PlagueRootCausticDisable). MasterLevel's caustic covers the screen; MasterLevel idle is GPU-bound (132 ms, 173 at 166 MHz, CPU 15 % busy); on Vita3K off takes it 88 -> 19 ms with the same picture; console 132 -> 22.1 ms (run139) | off |
 | `-rub-blend-check-every n` | BlendModeEffect's transparency check every nth frame, staggered (0.43 ms a frame in Beast) | 4 |
+| `-rub-max-step <s>` (experiment) | Time.maximumDeltaTime: fewer physics steps in a slow frame; game time slows below 1/s fps | off |
 | `-rub-hide <regex>` (probe) | turns off renderers and root canvases whose key matches, 2 s/5 s after a load, then every 10 s, DontDestroyOnLoad's too; keys `Name@SortingLayer/Shader`, `Canvas:Name@RenderMode` | |
 | `-rub-combustion nosub\|rect\|noshape\|off` (probe) | the burning particle without sub-emitters, on a rectangle, without shape, or never on | |
 | `-rub-particles <s>`, `-rub-canvases <s>` (probes) | particle systems by count, each Combustion_Debuff's state; root canvases that draw | |
+
+### Console results (batch9, 2026-11-21, perf3's module on the 15:08 data, idle, no input)
+
+Fight windows only (between the boss's appear cutscene and the game over). Runs: work/scratch/run122-run133.
+
+| Run | Fight frame | Note |
+|---|---|---|
+| Nestling N1, defaults | before 46.4 ms (p95 51); burning 251-259 ms (p95 290) | lightmask every 2 already |
+| N2 `-rub-fire baked` | before 38.6 (p95 43); burning 51.7-52.8 (p95 54-57) | now the PS Vita default |
+| N2 at 166 MHz | before 49.4; burning 66.8 | still GPU-bound (x1.28) |
+| N3 `-rub-hide CombustionScreenFX` (game fire) | burning 70 ms | the full-screen burn overlay was ~180 ms of the 252 |
+| N4 `-rub-combustion off` | burning 250 ms | the fire particles cost nothing |
+| Beast B1, defaults | 24.6-25.9 ms (p95 29-31); FinishFrameRendering 9.6 (UICamera 'after' 3.8, main 3.3, light mask ~1.0) | was 28.0 with the light mask every frame |
+| B3 `-rub-grass-merge on` | 24.9 ms; visible 161 -> 95, main camera draw 2.33 -> 2.0 | ~0.3 ms, in the noise: stays off |
+| B4 `-rub-animator-cull on` | 24.2-24.7 ms | no gain |
+| B5 `-rub-blend-check-every 1` | 24.4-25.3 ms | the throttle's 4 is no measurable gain either |
+| Master run139, `-rub-caustics off` (now the PS Vita default) | 22.1 ms (p95 23.2) | was 132 ms (run119/120); idle opening |
+| EyesTree E1, defaults | 40.2 ms (p95 53) | the fight window is 15 s before the game over: noisy |
+| E2 grass merge + animator cull | 43-45 ms | no gain |
+
+### Fight load (autoplay, 2026-11-21 18:3x)
+
+rubinite-autoplay's bot (`-rub-autoplay -rub-god`) on a module with the defaults above (fire baked, caustics off, light mask every 2); runs work/scratch/run-ap1..4, last 15 s of each fight.
+
+| Fight | Frame (p95) | Biggest steps (ms) |
+|---|---|---|
+| GhostLevel | 39.0 (52), RUB_FRAMES fight | FinishFrameRendering 8.5, Update 6.0, Physics2D 3.5, Director 4.3, LateUpdate 2.2, renderers 1.5, canvases 1.4 |
+| BeastLevel | 32.5 (42-46) | FinishFrameRendering 9.1, Update 5.2, Physics2D 3.4, canvases 2.5, LateUpdate 2.5, Director 2.7 |
+| NestlingLevel | 43-50 (57-70) | Physics2D 4.7-11.8, Update 10.5, FinishFrameRendering 7.7, Director 6.8, LateUpdate 2.7, canvases 2.5 |
+| EyesTreeLevel | 52-59 (65-86) | FinishFrameRendering 15.6, Update 10.4, Physics2D 5.1, Director 7.8, LateUpdate 4.0, canvases 2.2 |
+
+The fight adds 2D physics (idle 0.5-0.7 ms), doubles Update in Nestling and EyesTree, and adds canvas rebuilds (HP bars, combo). Physics feeds on itself: the levels set fixedDeltaTime 0.016 and the project's Maximum Allowed Timestep is 0.333, so a 45 ms frame runs about 3 steps. Being measured: `-rub-physics-mt on` (render's), `-rub-max-step 0.034` (Perf3: at most 2 steps a frame), GPU at 166 MHz in the fight, the overlay canvases, RUB_PROF under load.
 
 ### Findings that aren't flags
 

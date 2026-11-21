@@ -27,16 +27,18 @@ On the PS Vita (console runs with Diag's `-rub-heartbeat`):
 - A new game's save (GameData and Flags, with their backups) is written to `ux0:data/Rubinite/Release`.
 - A NullReferenceException on the console names the method it came from: the build's null checks raise it with the address of the call (`RUB_NRE site=...` in its message), which `tools/console/nre_sites.py` looks up in the build's symbols, since the PS Vita's stack walk gives managed code no stack.
 
-**Fight load (console).** This table holds the fight numbers: `-rub-autoplay -rub-god` plays each boss for 120 s or more (see [performance.md](performance.md), "Fight load"). Its columns come from the `RUB_FRAMES fight` line: average, p95, p99, worst, and the share of frames that missed 1 or 2 vsyncs. The console runs were requested on 2026-11-21 at 17:26 (`work/autoplay/console-batch.sh`) and have no results yet.
+**Fight load (console).** This table holds the fight numbers: `-rub-autoplay -rub-god` plays each boss for 120 s or more (see [performance.md](performance.md), "Fight load"). Its columns come from the `RUB_FRAMES fight` line: average, p95, p99, worst, and the share of frames that missed 1 or 2 vsyncs. Measured on the console with the build of 2026-11-21 18:15 (fire baked and caustics off by default, `-rub-mute`). Ghost's and PlagueRoot's rows are their `RUB_FRAMES fight` lines; the other runs' logs were read before `-rub-quit-after` printed one, so their rows add up the 5 s heartbeats with fight frames (`work/scratch/fightbeats.py`: p95 is the median of the beats' p95, p99 and worst the largest).
 
 | Scene (fight, bot playing) | fps | ms | p95 ms | p99 ms | worst ms | frames over 16.7 / 33.4 ms | boss HP over the run |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| GhostLevel | | | | | | | |
-| BeastLevel | | | | | | | |
-| NestlingLevel | | | | | | | |
-| EyesTreeLevel | | | | | | | |
-| PlagueRootLevel | | | | | | | |
-| NamelessChurch (hub, walking) | | | | | | | |
+| GhostLevel | 25.7 | 39.0 | 51.8 | 150 | 2005 | 98.9 % / 33.9 % | 360 to 259 |
+| BeastLevel | 27.8 | 35.9 | 47.0 | 200 | 892 | all / 30.7 % | 196 to 51 |
+| NestlingLevel | 24.9 | 40.2 | 55.0 | 1989 | 4526 | all / 49.9 % | 400 to 262 |
+| EyesTreeLevel | 19.9 | 50.3 | 67.2 | 1616 | 1616 | all / 90.2 % | 400 to 226 |
+| PlagueRootLevel | 14.1 | 70.7 | 120 | 170 | 382 | 100 % / 100 % | body 104 to 79 |
+| NamelessChurch (hub, walking) | 31.8 | 31.4 | 37.6 | 150 | 1032 | all / 6.5 % | |
+
+Where the fight's frame goes (`-rub-phases`, ms): Ghost FinishFrameRendering 8.9, scripts' Update 8.6, canvases 3.1, LateUpdate 3.0, Director 4.9, 2D physics 2.5; Beast 9.3, 5.6, canvases 2.7, physics 2.6, LateUpdate 2.5; Nestling Update 9.5, rendering 9.2, physics 4.8, Director 7.3; EyesTree rendering 14.7, Update 9.8, physics 4.9, Director 7.3; PlagueRoot rendering 15.2, physics 13.0, Update 10.0, Director 7.3; the hub 7.7, 5.8, LateUpdate 2.5, physics 2.1. No fight holds 30 fps on every frame, let alone 60.
 
 On Vita3K the bot reaches and fights every one of these bosses, and the boss's HP falls: Ghost 360 to 288, Beast 200 to 47 (then held by `-rub-god`), Nestling 400 to 270, EyesTree 400 to 196, and PlagueRoot's body 105 to 63. The emulator's timings don't compare with the console's.
 
@@ -57,7 +59,8 @@ On Vita3K the bot reaches and fights every one of these bosses, and the boss's H
 
 - GhostLevel's numbers are with the player standing, and even so most 5 s stretches have one frame of about 150 ms (a hitch the average hides); NestlingLevel's fight is the first measured where the boss really attacks (without 2D physics nothing hit the player), and it collapses once the fire hits: its light mask camera's culling takes 250 ms a frame and the scripts' Update 190-220 ms, nearly all of it in `Combustion_Debuff.Update` (the burning debuff, which plays a particle system shaped like the burning character's sprite); not yet fixed.
 - NestlingLevel waits on the GPU before its fight: at a GPU clock of 166 MHz its frame grows from 52.5 to 67.3 ms (the build of 07:02). So does EyesTreeLevel (46.0 to 56.0 ms; its light mask camera culls for 9 ms a frame, Beast's for 1.8). BeastLevel and the hub don't: at 166 MHz, or with vsync off, Beast's fight stays at 27.8 ms, and its main thread is 68-79 % busy (the hub's 90 %), so their FinishFrameRendering is the main thread's own work; drawing Beast's light mask every second frame takes its frame from 28.0 to 24.5 ms.
-- In NestlingLevel's fight the processor is idle: the main thread runs 8-17 % of the time and every core is 82-96 % idle, so its 300 ms frames are a wait, not work. MasterLevel spends 104 ms of its steady 135 ms frame in `ParticleSystemBeginUpdateAll`: particle systems again.
+- In NestlingLevel's fight the processor is idle: the main thread runs 8-17 % of the time and every core is 82-96 % idle, so its 300 ms frames are a wait, not work. MasterLevel spends 104 ms of its steady 135 ms frame in `ParticleSystemBeginUpdateAll`.
+- Both were the GPU (their frames grow with a slower GPU clock while the processor idles; Nestling's core dump has the main thread in `GfxDeviceClient::BeginFrame`, waiting for the previous frame): full-screen layers on shader graphs. Nestling's burning overlay (`CombustionScreenFX`, `Shader Graphs/Fire`) took about 200 ms of GPU a frame; on the game's own baked-noise Fire (`-rub-fire baked`) its burning fight runs at 52 ms (idle). MasterLevel's full-screen caustic (`Shader Graphs/WaterCaustic`) took about 110 ms; turned off as the game's Switch build does (`-rub-caustics off`), MasterLevel runs at 22 ms (idle). Both are the PS Vita's defaults from the build of 18:15.
 - At 04:26 the hub crashed taking a screenshot with no main memory left, and PlagueRootLevel crashed in Unity's loading thread when an allocation failed; with the main memory changes since (a pool of physically contiguous memory for the managed heap, a code module of 69 MB instead of 103, fewer readable textures, inactive scene objects cut) both have 60-70 MB free, and PlagueRootLevel loads in 22.5 s.
 - At 04:26 `RUB_PROF` (a build that times the game's methods) put InControl's four Unity joystick devices at 2.6 ms a frame, GamePlayCore's update at 4.3-4.9 ms, NestlingLevel's 90 ColliderTriggers at 5.3 ms and Beast's grass at 2.6 ms; Unity's call into the scripts was not the cost, their bodies were (locks, then InControl's polling: both cut at 07:02).
 
