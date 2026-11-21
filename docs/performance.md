@@ -873,6 +873,28 @@ Those that bear on the fights' frame:
 
 Also on the list, not yet looked at: SwitchVolumeDofOff (6-9 per level), SwitchFullScreenLightMode and SwitchGrabJoinGroup (Ghost), SwitchGrabLightGroup (EyesTree), SwitchGrabLightShare (PlagueLevel).
 
+### Console: the physics step and the static cuts (perf4-30fps-v6, 2026-11-22)
+
+Module work/perf4v6/out (wt/perf4 2e60b45 = vita-port a559c47 + perf4) over builds/, root motion on with bugs (4)'s arena fix, the bot fighting; each fight in one boot with `-rub-ab vsync-count=1/2+fixed-step=game/auto+max-step=game/0.1 every 20`: A = 60 fps and the game's 0.016 s step, B = 30 fps (vsync 2), the auto step and a 0.1 s maximum delta.
+Per segment from the heartbeats inside it (work/perf4/abseg.py); Unity's unscaled clock against the wall clock was 1.000 in every fight and segment (work/perf4/gamespeed.py).
+
+| Fight | run | A ms (p95) | B ms (p95) | Physics2DFixedUpdate A / B | Director animation A / B | canvases A / B |
+| --- | --- | --- | --- | --- | --- | --- |
+| PlagueRoot | base | 84.9 (140) | 57.1 (99.4) | 20.7 / 8.3 | 10.3 / 5.6 | 2.9 / 2.3 |
+| PlagueRoot | cuts | 70.3 (120) | 57.0 (96.6) | 16.7 / 6.7 | 8.7 / 7.3 | 3.1 / 2.6 |
+| EyesTree | base | 54.3 (70.1) | 49.6 (56.8) | 6.9 / 3.5 | 7.0 / 6.2 | 2.9 / 2.2 |
+| EyesTree | cuts | 48.6 (62.2) | 47.8 (60.0) | 6.1 / 3.7 | 4.7 / 5.0 | 2.1 / 2.2 |
+| Nestling | base | 46.4 (62.7) | 43.7 (55.8) | 7.2 / 4.4 | 6.6 / 7.3 | 3.5 / 3.3 |
+| Nestling | cuts | 43.6 (67.8) | 42.2 (55.7) | 6.3 / 4.2 | 6.2 / 6.3 | 2.7 / 2.4 |
+| Beast | base | 38.3 (49.9) | 37.4 (43.4) | 4.8 / 3.0 | 3.3 / 3.0 | 3.2 / 3.3 |
+| Beast | cuts | 37.5 (48.0) | 38.0 (48.1) | 4.4 / 2.6 | 2.6 / 3.0 | 3.0 / 3.1 |
+| Ghost | cuts | 40.3 (48.9) | 37.0 (48.6) | 4.0 / 1.9 | 3.7 / 3.7 | 5.0 / 2.6 |
+
+"cuts" = `-rub-burn-idle on -rub-physics-prune on -rub-ui-split on -rub-focus-throttle on -rub-idle-sleep on -rub-mask-throttle switch`; base-ab's Ghost leg is missing from its log.
+The step count is the clear win: 2.8-3.4 ms of physics in EyesTree, Nestling and Beast and 12.4 ms in PlagueRoot at 30 fps, so `-rub-fixed-step auto` (with a 0.1 s maximum delta) is the PS Vita default from a2950ed.
+At vsync 2 a frame over 33.3 ms still waits for a third vblank, so where the rest of the frame is over 33 ms, part of the physics saving doesn't show in the frame time.
+The static cuts take EyesTree's Director animation from 7.0 to 4.7 ms (the focus-ring throttle and the TreeRoot idle sleep, both EyesTree's) and the canvases down 0.2-0.8 ms; the two runs are separate sessions, so about 2 ms either way is noise.
+
 ### The main thread is the frame
 
 perf5's GPU split (console, bot fighting, GPU 222 against 166 MHz in the same session) found every fight bound by the main thread: 85-90 % busy, the render thread 17-22 %, the job workers 20-34 %; only Nestling has about 3 ms of GPU wait.
