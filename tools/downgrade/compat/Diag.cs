@@ -100,6 +100,7 @@ namespace RubCompat
             Guard("Perf4", Perf4.Install);  // perf4: -rub-physics-prune, -rub-physics-iter, -rub-physics-mt-jobs, probes (Perf4.cs); after Threads
             Guard("Bugs", Bugs.Install);  // rubinite-bugs: -rub-root-motion, playtest probes (Bugs.cs)
             Guard("Autoplay", Autoplay.Install);  // rubinite-autoplay: -rub-autoplay, -rub-god (Autoplay.cs)
+            Guard("MultiRun", MultiRun.Install);  // infra2: -rub-scenes, -rub-ab (MultiRun.cs)
             // -rub-load-priority low|belownormal|normal|high: the main thread's time per frame for finishing
             // asynchronous loads (Application.backgroundLoadingPriority; an experiment, the game's own unless given).
             Guard("LoadPriority", a =>

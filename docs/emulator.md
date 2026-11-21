@@ -37,6 +37,12 @@ After that, run the installed game by its title ID, `RUBI00001`, on any instance
 - Instance 5 has the system language set to Russian (`sys-lang: 8` in its config), for language checks.
 - A `run` (headless shot) can hang at its end when Vita3K ignores the wrapper's SIGTERM; the screenshots are already taken. Kill it with `ssh green 'docker exec vita3k-N pkill -9 -f "Vita3K --frontend"'` and the wrapper copies `ux0-data` and returns.
 - Scripted fights don't win: each key press over ssh lags 0.5-2 s, and boss damage needs Focus marks and a timed Critical, so the player dies in 10-25 s. Use the emulator for "does it draw and run", the console or a person for "can it be beaten".
+- For fights, use the game's own bot instead of keys: `-rub-autoplay` (plus `-rub-god` for long runs), as in docs/performance.md. `RUB_AUTOPLAY t=` heartbeats give the player's HP and position, the target and its HP, and the distance to it every 5 s. A distance that jumps to 50-200 units means somebody was thrown out of the arena.
+- The bot doesn't fit the tutorial. It plays lesson 1 by itself, but between lessons its explore phase steers to TutorialLevel's only player sensor, which sits behind the passage that is still closed. Its stick also overrides yours, so you can't walk back to the master. Do the tutorial by hand (`HOLD=300`; `talk.sh` for the dialogues).
+- When the link to green is slow (scp of a 400 KB PNG took about 9 s on 2026-11-21 evening), keep screenshots on green:
+  - `work/emu/burst.sh N prefix count [gap]` takes count screenshots into `/opt/vita3k/out/rub/<prefix>/` and checks each for magenta there (`magscan.py`, which uses ffmpeg; green has no PIL).
+  - `work/emu/tile.sh prefix 4x3` fetches a contact sheet built on green.
+  - `work/emu/fetch.sh /opt/vita3k/out/rub/<prefix>/<file>.png` fetches single frames as JPEG.
 
 ## Emulator-only problems
 
@@ -49,6 +55,21 @@ After that, run the installed game by its title ID, `RUBI00001`, on any instance
 
 - The pad works since the 08:39 build (`RUB_PAD native`): menus, walking, dash, attack, Focus (R), Critical (L), Interact (Triangle), pause (Start), inventory (Select), settings tabs (R).
 - On the 10:24 build (work/HANDOFF.md, emu (2), 2026-11-21 ~15:30-17:00): TutorialLevel's lesson 3 (Perfect Dodge) softlocks, so a new game can't reach the hub; most menu panels (pause, settings, inventory, craft, stats, mission failed) draw garbled while their text works; a magenta rectangle flashes in MasterLevel and PlagueRoot; NestlingLevel sets the player on fire right after the walk-in.
+- On the 19:49 build (root motion, magenta materials, fire baked, caustics off; work/HANDOFF.md, emu (4), 2026-11-21 20:12-22:40):
+  - Fixed:
+    - the menu panels draw correctly (pause, settings, inventory, talismans, craft, equipment, dialogs);
+    - no magenta in about 130 fight frames;
+    - the dash and attacks travel;
+    - the tutorial pop-up has no garbage tiles. Its video still doesn't play.
+  - New:
+    - Some time into a fight, a boss (Beast, Nestling, Master) or the player (PlagueRoot) is thrown 100-225 units, out of the arena, and the fight can't go on. Root motion is the suspect.
+    - Grey boxes cover the lower part of TutorialLevel's props that stand in water.
+    - Tutorial lesson 2's last step, against the attacking dummy, can't be done with lagged key presses.
+  - Still open:
+    - the dummy draws as a white shape after a critical;
+    - PlagueRoot's black blob (fixed after this build);
+    - Nestling's walk-in ends on the lava (fixed after this build);
+    - scrambled small quads.
 - The language doesn't survive a restart: I2 stores it with `PlayerPrefs.SetString` and never calls `PlayerPrefs.Save()`, and a PS Vita app never quits cleanly (the title's Quit does nothing), so Unity never writes the prefs (work/HANDOFF.md, emu, 2026-11-21 07:30). Moot for the language since the PS Vita build is English only (`RUB_FONTS_ENGLISH`, fonts 08:51); other PlayerPrefs settings are still lost.
 - Other agents may test their own copies under other title IDs (the input agent's `RUBI00009` on instance 4); check `vita3k ps` and leave their instances alone.
 
