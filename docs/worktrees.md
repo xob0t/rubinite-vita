@@ -75,6 +75,8 @@ A worktree's `tools/` edits reach the shared exported project, `work/assemblies-
 The console and build owner then runs the pipeline from the main checkout.
 To prevent mistakes, `pipeline.py` stops in a linked worktree, and so do the build scripts in `tools/console` (`code.sh`, `codelink.sh`, `codemodule.sh`, `fullpipe2.sh`, `buildpkg.sh`) and the console run script `fight2.sh`.
 `RUB_WORKTREE_PIPELINE=1` lifts `pipeline.py`'s stop, for an agent whose brief says so.
+`pipeline.py` also runs in a build snapshot that `tools/console/snapshot_build.py` made, a clean checkout of one commit in `C:\rubinite-vita-build\snap` ([build.md](build.md#snapshot-builds)).
+IL2CPP gets canonical paths, with the junctions resolved, so every checkout passes the same paths and shares one object cache (`il2cpp.canonical`).
 An agent in a worktree doesn't touch the console or the `vita-device` lock.
 It asks the console owner in the Log, as the CONSOLE REQUEST lines do.
 
