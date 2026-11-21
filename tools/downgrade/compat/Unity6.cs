@@ -486,7 +486,9 @@ namespace RubCompat
 
     public static class UnityEngine_AnimationClip
     {
-        public static bool get_hasGenericRootTransform(AnimationClip clip) { return false; }
+        // Timeline asks this to pick its root offset mode (rubinite-bugs: compat/Bugs.cs TimelineRoot): true for the
+        // clips with a root position curve, so the tracks' transform offsets get applied as in Unity 6.
+        public static bool get_hasGenericRootTransform(AnimationClip clip) { return RubCompat.TimelineRoot.HasRoot(clip); }
         public static bool get_hasMotionCurves(AnimationClip clip) { return false; }
         public static bool get_hasRootCurves(AnimationClip clip) { return false; }
     }
@@ -498,8 +500,9 @@ namespace RubCompat
 
     public static class UnityEngine_Animations_AnimationClipPlayable
     {
-        public static void SetLoopTime(ref AnimationClipPlayable playable, bool value) { }
-        public static void SetOverrideLoopTime(ref AnimationClipPlayable playable, bool value) { }
+        // 2018.2 plays the clip's own loop setting; TimelineRoot (compat/Bugs.cs) keeps Timeline's choice for the root.
+        public static void SetLoopTime(ref AnimationClipPlayable playable, bool value) { RubCompat.TimelineRoot.SetLoop(playable.GetHandle(), null, value); }
+        public static void SetOverrideLoopTime(ref AnimationClipPlayable playable, bool value) { RubCompat.TimelineRoot.SetLoop(playable.GetHandle(), value, null); }
         public static bool GetOverrideLoopTime(ref AnimationClipPlayable playable) { return false; }
         public static bool GetLoopTime(ref AnimationClipPlayable playable) { return false; }
     }
@@ -521,8 +524,10 @@ namespace RubCompat
     }
 
     // Timeline's internal animation playables (2018.3-2019): an offset of the root, motion as deltas, the
-    // root's scale removed. Here each is a pass-through mixer whose inputs weigh 1, so the animation goes on
-    // without the offset; the game's timelines animate 2D objects whose tracks have no offsets.
+    // root's scale removed. Here each is a pass-through mixer whose inputs weigh 1. The offsets aren't lost:
+    // each offset mixer is registered with compat/Bugs.cs TimelineRoot (rubinite-bugs), which writes the bound
+    // Animators' root positions after the animators run, offsets applied (2018.2 has no root motion without an
+    // Avatar, so its own offset playable would do nothing for the game's Animators).
     public struct UnityEngine_Animations_AnimationOffsetPlayable
     {
         readonly AnimationMixerPlayable mixer;
@@ -531,14 +536,16 @@ namespace RubCompat
 
         public static UnityEngine_Animations_AnimationOffsetPlayable Create(PlayableGraph graph, Vector3 position, Quaternion rotation, int inputCount)
         {
-            return new UnityEngine_Animations_AnimationOffsetPlayable(PassThrough.Create(graph, inputCount));
+            AnimationMixerPlayable mixer = PassThrough.Create(graph, inputCount);
+            RubCompat.TimelineRoot.Register(graph, mixer.GetHandle(), position, rotation);
+            return new UnityEngine_Animations_AnimationOffsetPlayable(mixer);
         }
 
         public PlayableHandle GetHandle() { return mixer.GetHandle(); }
-        public Vector3 GetPosition() { return Vector3.zero; }
-        public void SetPosition(Vector3 value) { }
-        public Quaternion GetRotation() { return Quaternion.identity; }
-        public void SetRotation(Quaternion value) { }
+        public Vector3 GetPosition() { return RubCompat.TimelineRoot.GetPosition(mixer.GetHandle()); }
+        public void SetPosition(Vector3 value) { RubCompat.TimelineRoot.SetPosition(mixer.GetHandle(), value); }
+        public Quaternion GetRotation() { return RubCompat.TimelineRoot.GetRotation(mixer.GetHandle()); }
+        public void SetRotation(Quaternion value) { RubCompat.TimelineRoot.SetRotation(mixer.GetHandle(), value); }
         public bool Equals(UnityEngine_Animations_AnimationOffsetPlayable other) { return GetHandle() == other.GetHandle(); }
         public static implicit operator Playable(UnityEngine_Animations_AnimationOffsetPlayable playable) { return playable.mixer; }
 

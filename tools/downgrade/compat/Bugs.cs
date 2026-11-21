@@ -1,6 +1,8 @@
 // rubinite-bugs: fixes and probes for the Vita3K playtest bugs (work/HANDOFF.md 'bugs:' lines).
 //   -rub-root-motion on|off   (default on) RootMotion below: the clips' root curves move the characters again.
 //   -rub-root-motion-file <path>  test builds: the root curve table from a file (else Resources RubBugs/RootMotion).
+//   -rub-timeline-root on|off (default on) TimelineRoot below: the timelines' root offsets (cutscene walks end where
+//                     Unity 6 puts them); -rub-timeline-root-log for RUB_TLROOT lines of what it writes.
 //   -rub-bugs-probe   RUB_BUGS lines: the player's and the training dummies' root motion (Animator.velocity,
 //                     deltaPosition, hasRootMotion, Actor.velocity, Rigidbody2D.velocity) every frame while the player
 //                     dashes or a DimonCore swings, and a census of the Animators that have an OnAnimatorMove script.
@@ -9,6 +11,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Playables;
 
 namespace RubCompat
 {
@@ -23,11 +27,13 @@ namespace RubCompat
     // (LateUpdate runs right after the animators, where Unity calls OnAnimatorMove).
     public static class RootMotion
     {
-        class Curve
+        internal class Curve
         {
             internal float start, stop;
             internal float[] time;
             internal Vector3[] value, inSlope, outSlope;
+
+            internal bool moves;
 
             internal Vector3 At(float t)
             {
@@ -124,6 +130,7 @@ namespace RubCompat
                 c.value[k] = new Vector3(F(w[1]), F(w[2]), F(w[3]));
                 c.inSlope[k] = new Vector3(F(w[4]), F(w[5]), F(w[6]));
                 c.outSlope[k] = new Vector3(F(w[7]), F(w[8]), F(w[9]));
+                if (k > 0 && (c.value[k] - c.value[0]).sqrMagnitude > 1e-8f) c.moves = true;
             }
             return c;
         }
@@ -136,7 +143,7 @@ namespace RubCompat
         }
 
         // The clip's root curve: by name, and by length where names repeat (equal curves where name and length agree).
-        static Curve Of(AnimationClip clip)
+        internal static Curve Of(AnimationClip clip)
         {
             if (clip == null) return null;
             int id = clip.GetInstanceID();
@@ -144,22 +151,31 @@ namespace RubCompat
             if (byClip.TryGetValue(id, out c)) return c;
             if (byName == null) Load();
             List<string> lines;
+            string first = null;
             if (byName.TryGetValue(clip.name, out lines))
                 foreach (string line in lines)
                 {
                     Curve k = Parse(line);
                     if (Mathf.Abs((k.stop - k.start) - clip.length) < 0.002f)
                     {
-                        c = k;
-                        break;
+                        if (c == null) { c = k; first = line.Substring(line.IndexOf('	')); }
+                        else if (line.Substring(line.IndexOf('	')) != first) ambiguous.Add(id);  // same name and length, another curve
                     }
                 }
             byClip[id] = c;
             return c;
         }
 
+        static readonly HashSet<int> ambiguous = new HashSet<int>();
+
+        // Whether Of(clip) may be another clip's curve (a few recorded clips share name and length).
+        internal static bool Ambiguous(AnimationClip clip)
+        {
+            return clip != null && ambiguous.Contains(clip.GetInstanceID());
+        }
+
         // The root position at a state's normalized time: looping states add a cycle's motion per loop.
-        static Vector3 Position(Curve c, float nt, bool loop)
+        internal static Vector3 Position(Curve c, float nt, bool loop)
         {
             float length = c.stop - c.start;
             if (!loop) return c.At(c.start + Mathf.Clamp01(nt) * length);
@@ -243,6 +259,366 @@ namespace RubCompat
         }
     }
 
+    // Timeline root offsets (rubinite-bugs (3)). The game's timelines move characters, cameras and props by the root
+    // position curves of their clips, and all 250 tracks that do use Unity's "Apply Transform Offsets": the root goes
+    // to track offset * (clip offset * (curve - the curve at the clip's start, if 'remove start offset')), absolute, in
+    // the parent's space. Unity6.cs's stand-ins for Timeline's internal offset playables are pass-throughs (2018.2's
+    // own would do nothing for an Animator without an Avatar, and none has one), so the port played the raw curves:
+    // Nestling's walk-in (infinite clip offset -13.16,-5.44) sent the player to the arena's right edge instead of the
+    // bottom, and the fight began with her on the lava; Mira's 'parked at x=100' clips left her on screen; 98 tracks
+    // differ in all. Here each offset stand-in registers its offset, and after the animators have run (a player loop
+    // step right before the LateUpdate scripts) each bound Animator's root is written as Unity 6 would: the clips'
+    // root curves (Resources RubBugs/RootMotion, RootMotion.Of) at their playables' times, offsets applied, mixed by
+    // the graph's weights, the weight no clip has going to the Animator's pose from when the graph was built. Tracks
+    // whose root would be what 2018.2 writes anyway (no offsets, no moving curve) are left alone.
+    //   -rub-timeline-root on|off   (default on)     -rub-timeline-root-log   a line per written root every 2 s
+    public static class TimelineRoot
+    {
+        struct Offset
+        {
+            internal Vector3 position;
+            internal Quaternion rotation;
+        }
+
+        struct Pose
+        {
+            internal Vector3 position;
+            internal Quaternion rotation;
+        }
+
+        class Graph
+        {
+            internal PlayableGraph graph;
+            internal readonly Dictionary<int, Pose> defaults = new Dictionary<int, Pose>();
+        }
+
+        // One evaluation of a subtree: the weighted sums of the root positions and rotations under it, and their weight.
+        struct Sum
+        {
+            internal Vector3 position;
+            internal Vector4 rotation;
+            internal float weight;
+            internal bool differs, moves, offset;
+        }
+
+        static bool on = true, log, installed;
+        static readonly List<Graph> graphs = new List<Graph>();
+        // Keyed by handle (handles carry a version, so a destroyed graph's never match a new one's); emptied when no
+        // registered graph is left.
+        static readonly Dictionary<PlayableHandle, Offset> offsets = new Dictionary<PlayableHandle, Offset>();
+        static readonly Dictionary<PlayableHandle, bool> overrideLoop = new Dictionary<PlayableHandle, bool>();
+        static readonly Dictionary<PlayableHandle, bool> loopTime = new Dictionary<PlayableHandle, bool>();
+        static readonly Dictionary<PlayableHandle, bool> removeStart = new Dictionary<PlayableHandle, bool>();
+        static readonly Dictionary<int, Quaternion> written = new Dictionary<int, Quaternion>();
+        static MethodInfo getRemoveStartOffset;
+        static int ranFrame = -1, writes;
+        static float nextLog;
+
+        internal static void Configure(string[] args)
+        {
+            on = RubFlags.Value(args, "-rub-timeline-root", "on", "on") == "on";
+            log = RubFlags.Has(args, "-rub-timeline-root-log");
+            getRemoveStartOffset = typeof(AnimationClipPlayable).GetMethod("GetRemoveStartOffset", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Debug.Log("RUB_TLROOT " + (on ? "on" : "off") + (getRemoveStartOffset == null ? " (no GetRemoveStartOffset: start offsets kept)" : ""));
+            if (on) Install();
+        }
+
+        // A step right before the LateUpdate scripts (after the directors and animators), and a LateUpdate fallback
+        // for the frames where a later SetPlayerLoop dropped the step.
+        static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            var loop = UnityEngine_Experimental_LowLevel_PlayerLoop.GetCurrentPlayerLoop();
+            var top = loop.subSystemList;
+            bool placed = false;
+            for (int t = 0; top != null && t < top.Length && !placed; t++)
+            {
+                if (top[t].type == null || top[t].type.Name != "PreLateUpdate" || top[t].subSystemList == null) continue;
+                var steps = new List<UnityEngine.Experimental.LowLevel.PlayerLoopSystem>(top[t].subSystemList);
+                int at = steps.FindIndex(x => x.type != null && x.type.Name == "ScriptRunBehaviourLateUpdate");
+                if (at < 0) at = steps.Count;
+                steps.Insert(at, new UnityEngine.Experimental.LowLevel.PlayerLoopSystem { type = typeof(TimelineRoot), updateDelegate = Run });
+                top[t].subSystemList = steps.ToArray();
+                placed = true;
+            }
+            if (placed)
+            {
+                loop.subSystemList = top;
+                UnityEngine_Experimental_LowLevel_PlayerLoop.SetPlayerLoop(loop);
+            }
+            var go = new GameObject("RubTimelineRoot");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideInHierarchy;
+            go.AddComponent<TimelineRootLate>();
+            Debug.Log("RUB_TLROOT step " + (placed ? "before PreLateUpdate.ScriptRunBehaviourLateUpdate" : "not placed (LateUpdate only)"));
+        }
+
+        // The AnimationOffsetPlayable stand-in (Unity6.cs) was made in this graph with this offset.
+        public static void Register(PlayableGraph graph, PlayableHandle handle, Vector3 position, Quaternion rotation)
+        {
+            if (!on) return;
+            if (rotation.x == 0f && rotation.y == 0f && rotation.z == 0f && rotation.w == 0f) rotation = Quaternion.identity;
+            offsets[handle] = new Offset { position = position, rotation = rotation };
+            for (int i = 0; i < graphs.Count; i++)
+                if (graphs[i].graph.Equals(graph)) return;
+            var g = new Graph { graph = graph };
+            // The bound Animators' poses now, while the graph is built and before it plays: Unity's default values,
+            // which the weight no clip has goes to (before the first clip, gaps between clips).
+            try
+            {
+                var director = graph.GetResolver() as PlayableDirector;
+                if (director != null && director.playableAsset != null)
+                    foreach (PlayableBinding binding in director.playableAsset.outputs)
+                    {
+                        if (binding.sourceObject == null) continue;
+                        UnityEngine.Object bound = director.GetGenericBinding(binding.sourceObject);
+                        Animator animator = bound as Animator;
+                        if (animator == null && bound is GameObject) animator = ((GameObject)bound).GetComponent<Animator>();
+                        if (animator == null) continue;
+                        Transform t = animator.transform;
+                        g.defaults[animator.GetInstanceID()] = new Pose { position = t.localPosition, rotation = t.localRotation };
+                    }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_TLROOT defaults not read: " + e.Message);
+            }
+            graphs.Add(g);
+        }
+
+        public static Vector3 GetPosition(PlayableHandle handle)
+        {
+            Offset o;
+            return offsets.TryGetValue(handle, out o) ? o.position : Vector3.zero;
+        }
+
+        public static Quaternion GetRotation(PlayableHandle handle)
+        {
+            Offset o;
+            return offsets.TryGetValue(handle, out o) ? o.rotation : Quaternion.identity;
+        }
+
+        public static void SetPosition(PlayableHandle handle, Vector3 value)
+        {
+            Offset o;
+            if (!offsets.TryGetValue(handle, out o)) return;
+            o.position = value;
+            offsets[handle] = o;
+        }
+
+        public static void SetRotation(PlayableHandle handle, Quaternion value)
+        {
+            Offset o;
+            if (!offsets.TryGetValue(handle, out o)) return;
+            o.rotation = value;
+            offsets[handle] = o;
+        }
+
+        // AnimationClipPlayable.SetOverrideLoopTime / SetLoopTime (2019.1, Unity6.cs): Timeline's choice, which 2018.2
+        // can't make (it plays the clip's own setting); the root follows Timeline's.
+        public static void SetLoop(PlayableHandle handle, bool? overrideValue, bool? loopValue)
+        {
+            if (!on) return;
+            if (overrideValue.HasValue) overrideLoop[handle] = overrideValue.Value;
+            if (loopValue.HasValue) loopTime[handle] = loopValue.Value;
+        }
+
+        // AnimationClip.hasGenericRootTransform (Unity6.cs): Timeline adds its offset playables only for clips with a
+        // root curve.
+        public static bool HasRoot(AnimationClip clip)
+        {
+            return on && RootMotion.Of(clip) != null;
+        }
+
+        internal static void Late()
+        {
+            if (ranFrame != Time.frameCount) Run();
+        }
+
+        static void Run()
+        {
+            ranFrame = Time.frameCount;
+            if (!on || graphs.Count == 0) return;
+            bool logNow = log && Time.unscaledTime >= nextLog;
+            if (logNow) nextLog = Time.unscaledTime + 2f;
+            for (int gi = graphs.Count - 1; gi >= 0; gi--)
+            {
+                Graph g = graphs[gi];
+                if (!g.graph.IsValid())
+                {
+                    graphs.RemoveAt(gi);
+                    if (graphs.Count == 0) Clear();
+                    continue;
+                }
+                if (!g.graph.IsPlaying()) continue;
+                int outputs = g.graph.GetOutputCountByType<AnimationPlayableOutput>();
+                for (int oi = 0; oi < outputs; oi++)
+                {
+                    var output = (AnimationPlayableOutput)g.graph.GetOutputByType<AnimationPlayableOutput>(oi);
+                    Animator animator = output.GetTarget();
+                    if (animator == null || !animator.isActiveAndEnabled) continue;
+                    Playable source = output.GetSourcePlayable();
+                    if (!source.IsValid()) continue;
+                    int port = output.GetSourceOutputPort();
+                    Playable track = port >= 0 && port < source.GetInputCount() ? source.GetInput(port) : source;
+                    if (!track.IsValid()) continue;
+                    Transform t = animator.transform;
+                    int id = animator.GetInstanceID();
+                    Pose pose;
+                    if (!g.defaults.TryGetValue(id, out pose)) g.defaults[id] = pose = new Pose { position = t.localPosition, rotation = t.localRotation };
+                    // The rotation 2018.2 wrote this frame if it wrote one (a clip with a root rotation curve), else the default.
+                    Quaternion last, leafRotation = pose.rotation;
+                    if (written.TryGetValue(id, out last) && t.localRotation != last) leafRotation = t.localRotation;
+                    Sum s = Evaluate(track, pose.position, leafRotation, t.localPosition, 0);
+                    if (!s.offset || !(s.differs || s.moves)) continue;
+                    Vector3 position = s.position + pose.position * (1f - Mathf.Clamp01(s.weight));
+                    if (logNow)
+                        Debug.Log("RUB_TLROOT " + animator.name + " " + t.localPosition.ToString("F2") + " -> " + position.ToString("F2") + " w=" + s.weight.ToString("F2") +
+                                  (s.differs ? " offset" : "") + (s.moves ? " moves" : "") + " (" + (g.graph.GetResolver() as PlayableDirector) + ")");
+                    t.localPosition = position;
+                    if (s.differs && RotationOffset(track, 0))
+                    {
+                        Vector4 r = s.rotation + V(pose.rotation) * (1f - Mathf.Clamp01(s.weight));
+                        if (r.sqrMagnitude > 1e-8f)
+                        {
+                            r.Normalize();
+                            t.localRotation = new Quaternion(r.x, r.y, r.z, r.w);
+                            written[id] = t.localRotation;
+                        }
+                    }
+                    writes++;
+                }
+            }
+        }
+
+        static bool RotationOffset(Playable p, int depth)
+        {
+            if (depth > 24 || !p.IsValid()) return false;
+            Offset o;
+            if (offsets.TryGetValue(p.GetHandle(), out o) && Quaternion.Angle(o.rotation, Quaternion.identity) > 0.01f) return true;
+            int n = p.GetInputCount();
+            for (int i = 0; i < n; i++)
+                if (RotationOffset(p.GetInput(i), depth + 1)) return true;
+            return false;
+        }
+
+        static Vector4 V(Quaternion q) { return new Vector4(q.x, q.y, q.z, q.w); }
+
+        // q * (a weighted sum of quaternions) = the weighted sum of q * each.
+        static Vector4 Rotate(Quaternion q, Vector4 sum)
+        {
+            return V(q * new Quaternion(sum.x, sum.y, sum.z, sum.w));
+        }
+
+        static Sum Evaluate(Playable p, Vector3 defaultPosition, Quaternion leafRotation, Vector3 current, int depth)
+        {
+            var s = new Sum();
+            if (depth > 24 || !p.IsValid()) return s;
+            if (p.IsPlayableOfType<AnimationClipPlayable>())
+            {
+                var clipPlayable = (AnimationClipPlayable)p;
+                AnimationClip clip = clipPlayable.GetAnimationClip();
+                RootMotion.Curve c = RootMotion.Of(clip);
+                s.weight = 1f;
+                s.rotation = V(leafRotation);
+                if (c == null)
+                {
+                    s.position = defaultPosition;  // no root curve: the Animator's default
+                    return s;
+                }
+                if (RootMotion.Ambiguous(clip))
+                {
+                    s.position = current;  // 2018.2's own write of the clip's curve
+                    return s;
+                }
+                PlayableHandle h = p.GetHandle();
+                bool over, loop = clip.isLooping;
+                if (overrideLoop.TryGetValue(h, out over) && over) loopTime.TryGetValue(h, out loop);
+                float length = c.stop - c.start;
+                float nt = length > 0f ? (float)p.GetTime() / length : 0f;
+                Vector3 position = RootMotion.Position(c, nt, loop);
+                if (RemoveStart(clipPlayable, h))
+                {
+                    Vector3 start = c.At(c.start);
+                    position -= start;
+                    if (start.sqrMagnitude > 1e-8f) s.differs = true;
+                }
+                s.position = position;
+                s.moves = c.moves;
+                return s;
+            }
+            int n = p.GetInputCount();
+            bool layers = p.IsPlayableOfType<AnimationLayerMixerPlayable>();
+            for (int i = 0; i < n; i++)
+            {
+                float w = p.GetInputWeight(i);
+                if (w <= 0f) continue;
+                Sum c = Evaluate(p.GetInput(i), defaultPosition, leafRotation, current, depth + 1);
+                if (c.weight <= 0f) continue;
+                if (layers)
+                {
+                    // an override layer: what it covers replaces the layers under it
+                    float k = 1f - Mathf.Clamp01(w * c.weight);
+                    s.position = s.position * k + c.position * w;
+                    s.rotation = s.rotation * k + c.rotation * w;
+                    s.weight = s.weight * k + c.weight * w;
+                }
+                else
+                {
+                    s.position += c.position * w;
+                    s.rotation += c.rotation * w;
+                    s.weight += c.weight * w;
+                }
+                s.differs |= c.differs;
+                s.moves |= c.moves;
+                s.offset |= c.offset;
+            }
+            Offset o;
+            if (offsets.TryGetValue(p.GetHandle(), out o))
+            {
+                s.offset = true;
+                if (o.position.sqrMagnitude > 1e-8f || Quaternion.Angle(o.rotation, Quaternion.identity) > 0.01f) s.differs = true;
+                s.position = o.rotation * s.position + o.position * s.weight;
+                s.rotation = Rotate(o.rotation, s.rotation);
+            }
+            return s;
+        }
+
+        static bool RemoveStart(AnimationClipPlayable playable, PlayableHandle h)
+        {
+            bool value;
+            if (removeStart.TryGetValue(h, out value)) return value;
+            value = false;
+            try
+            {
+                if (getRemoveStartOffset != null) value = (bool)getRemoveStartOffset.Invoke(playable, null);
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_TLROOT GetRemoveStartOffset: " + e.Message);
+                getRemoveStartOffset = null;
+            }
+            removeStart[h] = value;
+            return value;
+        }
+
+        static void Clear()
+        {
+            if (log) Debug.Log("RUB_TLROOT no graph left: " + offsets.Count + " offsets dropped, " + writes + " writes so far");
+            offsets.Clear();
+            overrideLoop.Clear();
+            loopTime.Clear();
+            removeStart.Clear();
+            written.Clear();
+        }
+    }
+
+    public class TimelineRootLate : MonoBehaviour
+    {
+        void LateUpdate() { TimelineRoot.Late(); }
+    }
+
     public class Bugs : MonoBehaviour
     {
         static bool probe;
@@ -298,6 +674,7 @@ namespace RubCompat
         public static void Install(string[] args)
         {
             RootMotion.Configure(args);
+            TimelineRoot.Configure(args);
             pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");
             hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");
