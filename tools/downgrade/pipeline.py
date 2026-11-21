@@ -385,6 +385,8 @@ COMPAT_SOURCES = [
             'Perf3',
             # rubinite-autoplay: -rub-autoplay (a scripted fight on the native pad), -rub-god, frame-time percentiles.
             'Autoplay',
+            # infra2: -rub-scenes (several fights per boot), -rub-ab (in-session A/B of run-time switches).
+            'MultiRun',
             # rubinite-bugs: root motion for the Avatar-less Animators, probes for the playtest bugs (rewriter/Bugs.cs).
             'Bugs',
         )
