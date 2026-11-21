@@ -628,9 +628,12 @@ namespace RubCompat
     //                             with shader, isSupported, queue, colours and textures (render textures: format, created).
     //   -rub-bugs-ui <s>          s seconds after each scene load (and every 3*s): the visible UGUI graphics outside the
     //                             screen-space-overlay canvases, and the renderers on TextMeshPro shaders, with screen rects.
+    //   -rub-bugs-at <x> <y>      every 10 s: the drawing renderers whose screen rectangle holds pixel (x, y) (top-left
+    //                             origin, 960x544), with layer, material, shader, keywords; at a slice also the Enemy layer's.
     public class BugsWatch : MonoBehaviour
     {
-        static float playerEvery = -1f, uiAfter = -1f;
+        static float playerEvery = -1f, uiAfter = -1f, atX = -1f, atY = -1f;
+        float nextAt;
         static bool slice;
         static System.Text.RegularExpressions.Regex mats;
         static Type gamePlayCore, sliceCore, slicedSprite, graphic, canvasType;
@@ -644,10 +647,16 @@ namespace RubCompat
         {
             playerEvery = RubFlags.Number(args, "-rub-bugs-player", -1f);
             uiAfter = RubFlags.Number(args, "-rub-bugs-ui", -1f);
+            int at = Array.IndexOf(args, "-rub-bugs-at");
+            if (at >= 0 && at + 2 < args.Length)
+            {
+                float.TryParse(args[at + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out atX);
+                float.TryParse(args[at + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out atY);
+            }
             slice = RubFlags.Has(args, "-rub-bugs-slice");
             string m = RubFlags.Value(args, "-rub-bugs-mats");
             if (m != null) mats = new System.Text.RegularExpressions.Regex(m);
-            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null) return;
+            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null && atX < 0f) return;
             var go = new GameObject("RubBugsWatch");
             DontDestroyOnLoad(go);
             go.AddComponent<BugsWatch>();
@@ -725,6 +734,11 @@ namespace RubCompat
                     if (uiAfter > 0f) nextUi = Time.unscaledTime + uiAfter;
                 }
                 if (playerEvery > 0f) PlayerWatch();
+                if (atX >= 0f && Time.unscaledTime >= nextAt)
+                {
+                    nextAt = Time.unscaledTime + 10f;
+                    AtDump("at", -1);
+                }
                 if (slice) SliceWatch();
                 if (nextMats > 0f && Time.unscaledTime >= nextMats)
                 {
@@ -790,6 +804,7 @@ namespace RubCompat
                 Debug.Log("RUB_WATCH cam +" + sliceFrame + " " + Path(cam.transform) + " depth=" + cam.depth + " target=" + Tex(t) + " clear=" + cam.clearFlags +
                           " bg=" + cam.backgroundColor + " mask=" + cam.cullingMask);
             }
+            if (lastSlice && sliceFrame == 2) AtDump("slice-enemy", LayerMask.NameToLayer("Enemy"));
             if (lastSlice && sliceFrame == 2 && freezes < 6)
             {
                 freezes++;
@@ -806,6 +821,39 @@ namespace RubCompat
             yield return new WaitForSecondsRealtime(4f);
             Time.timeScale = scale;
             Debug.Log("RUB_WATCH unfreeze f" + Time.frameCount);
+        }
+
+        // The drawing renderers over pixel (atX, atY), or (layer >= 0) every drawing renderer of that layer.
+        static void AtDump(string tag, int layer)
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            float sx = cam.pixelWidth / 960f, sy = cam.pixelHeight / 544f;
+            int n = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                if (!r.enabled || !r.gameObject.activeInHierarchy) continue;
+                if (layer >= 0)
+                {
+                    if (r.gameObject.layer != layer) continue;
+                }
+                else
+                {
+                    if ((cam.cullingMask & (1 << r.gameObject.layer)) == 0 && !r.isVisible) continue;
+                    Bounds b = r.bounds;
+                    Vector3 lo = cam.WorldToScreenPoint(b.min), hi = cam.WorldToScreenPoint(b.max);
+                    float x = atX * sx, y = cam.pixelHeight - atY * sy;
+                    if (x < Mathf.Min(lo.x, hi.x) || x > Mathf.Max(lo.x, hi.x) || y < Mathf.Min(lo.y, hi.y) || y > Mathf.Max(lo.y, hi.y)) continue;
+                }
+                Material m = r.sharedMaterial;
+                var sr = r as SpriteRenderer;
+                Debug.Log("RUB_WATCH " + tag + " " + Path(r.transform) + " " + r.GetType().Name + " layer=" + LayerMask.LayerToName(r.gameObject.layer) + " vis=" + r.isVisible +
+                          " inMain=" + ((cam.cullingMask & (1 << r.gameObject.layer)) != 0) + " " + Screen(r.bounds) + " " + Mat(r) +
+                          " kw=" + (m == null ? "" : string.Join(",", m.shaderKeywords)) + (sr != null ? " sprite=" + (sr.sprite == null ? "null" : sr.sprite.name + "/" + Tex(sr.sprite.texture)) + " col=" + sr.color : "") +
+                          " sort=" + r.sortingLayerName + "/" + r.sortingOrder);
+                if (++n >= 40) break;
+            }
+            Debug.Log("RUB_WATCH " + tag + ": " + n + " renderers");
         }
 
         static void MatsDump()
