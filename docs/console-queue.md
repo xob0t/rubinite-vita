@@ -78,4 +78,4 @@ Results from two requests are on two builds unless their `build` is the same.
 `run --emu N --only <name>` runs it on green's Vita3K instance N instead (the module deployed there beforehand as `emu_title`; the runner checks its sha256): the same args, end lines, pulls and checks, for a smoke test or to check a request before it costs console time.
 `report <name> [--logs DIR]` rewrites the summary from logs already pulled (DIR holds `<run>.log`).
 `smoke <log>...` runs the fight checks on Vita3K logs.
-`RUB_QUEUE` and `RUB_RESULTS` point the runner at another queue and results folder (tests).
+`RUB_QUEUE` and `RUB_RESULTS` point the runner at another queue and results folder, and `RUB_NO_LOG=1` keeps its line out of the Log (tests).

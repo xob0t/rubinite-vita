@@ -444,7 +444,10 @@ class Emu(Console):
 
 # ---- running ----
 def post(line):
-    """One short dated line in the HANDOFF Log."""
+    """One short dated line in the HANDOFF Log (not with RUB_NO_LOG=1: tests)."""
+    if os.environ.get('RUB_NO_LOG'):
+        print(f'(no Log line, RUB_NO_LOG) runner: {line}')
+        return
     tmp = RESULTS / '.logline.txt'
     tmp.write_text(f'- {time.strftime("%H:%M")} runner: {line}', encoding='utf-8')
     subprocess.run([*UV, 'python', '-I', 'tools/console/logline.py', str(tmp)], cwd=ROOT)
@@ -710,18 +713,22 @@ def tool_lines(cmd):
     return (r.stdout + r.stderr).strip()
 
 
-def report(request, records, folder, target_name, started=None):
-    """work/console-results/<name>.md and .json."""
+def build_info(request):
+    module = module_dir(request)
+    return {'data': rel(DATA), 'data_vpk_sha256': sha256(VPK) if VPK.exists() else None,
+            'module': (request.get('build') or {}).get('module'),
+            'module_sha256': sha256(module / 'Media/Modules/il2CppAssemblies.suprx') if module else None}
+
+
+def report(request, records, folder, target_name, started=None, build=None):
+    """work/console-results/<name>.md and .json; build: build_info() as the session started."""
     runs = {r['name']: r for r in request['runs']}
     judged = []
     for record in records:
         log = folder / f'{record["name"]}.log'
         text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
         judged.append(judge_run(runs[record['name']], record, text, request['kind']))
-    module = module_dir(request)
-    build = {'data': rel(DATA), 'data_vpk_sha256': sha256(VPK) if VPK.exists() else None,
-             'module': (request.get('build') or {}).get('module'),
-             'module_sha256': sha256(module / 'Media/Modules/il2CppAssemblies.suprx') if module else None}
+    build = build or build_info(request)
     result = {'request': request['name'], 'requester': request['requester'], 'kind': request['kind'], 'target': target_name,
               'build': build, 'started': started, 'ended': time.strftime('%Y-%m-%d %H:%M'), 'runs': judged,
               'valid': all(r['valid'] for r in judged)}
@@ -846,7 +853,9 @@ def plan_lines(request, target):
                    f'{" ".join(UV)} tools/console/runner.py _compose {request["name"]}   # -> {rel(build)}')
     total = 0
     if target == 'console':
-        out.append(f'{" ".join(LOCK)} run vita-device "runner: {request["name"]} ({request["requester"]}, {len(request["runs"])} runs)" '
+        minutes = sum(run_cap(r, multirun) for r in request['runs']) // 60
+        out.append(f'{" ".join(LOCK)} run vita-device "runner: {request["name"]} ({request["requester"]}, {len(request["runs"])} runs, '
+                   f'at most {minutes} min)" '
                    f'--wait 7200 -- {" ".join(UV)} tools/console/runner.py _session {request["name"]}')
         out.append(f'  {" ".join(VITA)} sync --build {rel(build)}')
     for run in request['runs']:
@@ -966,13 +975,14 @@ def run_session(path, request, target, min_battery):
         trace('rejected: ' + '; '.join(problems))
         return 2
     started = time.strftime('%Y-%m-%d %H:%M')
+    build = build_info(request)
     try:
         records = session(path, request, target, trace, min_battery)
     except RuntimeError as e:
         trace(f'stopped: {e}')
         post(f'{request["name"]} ({request["requester"]}) STOPPED on {target.name}: {e}')
         return 3 if 'battery' in str(e) else 1
-    result = report(request, records, RESULTS / request['name'], target.name, started)
+    result = report(request, records, RESULTS / request['name'], target.name, started, build)
     done = QUEUE / 'done'
     done.mkdir(exist_ok=True)
     if target.name == 'console' and path.parent == QUEUE:
