@@ -523,6 +523,24 @@ namespace RubCompat
         void ReadTarget(object attr)
         {
             targetCenter = Center(target);
+            // a body of segments (PlagueRootBodyManager.bodies: each segment's own hurt trigger takes the hits, the
+            // manager's transform stays put): the nearest active segment
+            var bodies = Get(target, "bodies") as IList;
+            if (bodies != null)
+            {
+                float best = float.MaxValue;
+                foreach (object o in bodies)
+                {
+                    var segment = o as Component;
+                    if (segment == null || !segment.gameObject.activeInHierarchy) continue;
+                    float d = (segment.transform.position - playerCenter.position).sqrMagnitude;
+                    if (d < best)
+                    {
+                        best = d;
+                        targetCenter = segment.transform;
+                    }
+                }
+            }
             float hp = F(enHP.Get(target), 0f);
             int id = target.GetInstanceID();
             if (!startHPs.TryGetValue(id, out targetStartHP))
