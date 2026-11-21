@@ -873,9 +873,23 @@ Those that bear on the fights' frame:
 
 Also on the list, not yet looked at: SwitchVolumeDofOff (6-9 per level), SwitchFullScreenLightMode and SwitchGrabJoinGroup (Ghost), SwitchGrabLightGroup (EyesTree), SwitchGrabLightShare (PlagueLevel).
 
+### The main thread is the frame
+
+perf5's GPU split (console, bot fighting, GPU 222 against 166 MHz in the same session) found every fight bound by the main thread: 85-90 % busy, the render thread 17-22 %, the job workers 20-34 %; only Nestling has about 3 ms of GPU wait.
+`EarlyUpdate.UpdatePreloading` at about 5 ms a frame in PlagueRoot and Beast there is the runner's averaging, not loading in the fight: with `-rub-scenes` the bot is still fighting when the next scene loads, so the load's heartbeat counts fight frames and carries 175 ms of preloading a frame, and the summary averages every beat with fight frames equally (175.6 / 33 beats = 5.3 ms in Beast).
+In the fight beats themselves, and in single-scene runs, it doesn't show.
+
+### The burning debuff's particle sync (`-rub-burn-idle`)
+
+On Vita3K (RUB_PROF module, EyesTree under the bot) `Combustion_Debuff.Update` is 17.8-22.8 ms of the scripts' 25-32 ms a frame; the next script is FocusItem.Update at 1.2-1.4 ms (11 calls).
+The debuff sits on the player (GamePlayCore, every level) and the bosses; every frame nobody burns it calls `Clear()`, which reads its ParticleSystem's `isPlaying` and `particleCount`, and those wait for the particle jobs.
+`-rub-burn-idle on` (rewriter RouteBurnParticles, 3 sites) skips the two reads while the particle's object is inactive, the state `Clear()` leaves it in.
+On Vita3K (early fight beats, before the host got busy) Update fell from 27-31 to 5.6-6.5 ms, but `ParticleSystemBeginUpdateAll` rose from about 0 to 14-23 ms: the wait is for the render thread, and moves to the next particle sync; the frame went from 53-63 to 40-46 ms.
+The console decides (perf4-30fps-v6's burn-ab run). Other scripts that read particle state every frame, if it pays: SoundMatchParticle, PoisonSmoke, ParticleLimiter, DoThingMatchParticle, EllipseParticleCountControl.
+
 ### Console requests
 
-perf4's CONSOLE REQUEST (20:08, module v3 21:08; work/perf4/batch-p4.sh, the module work/perf4/out over the 19:49 data, 17 runs): each fight with `-rub-fixed-step auto`, with pruning and the UI split, and with `-rub-max-step 0.1`; PlagueRoot also with `-rub-physics-iter 4,2`, without interpolation and with the three probes; Nestling with `-rub-animator-half NestlingLava`.
+The console queue (work/console-queue, docs/console-queue.md) has perf4-30fps-v6 (every fight in one boot, A/B every 20 s of 60 fps with the game's step against 30 fps with the auto step and a 0.1 s cap; with all perf4 cuts, without, and with only `-rub-burn-idle`), perf4-cuts-v6 (each cut alone) and perf4-prof (RUB_PROF under load), module work/perf4v6/out. Before the queue: perf4's CONSOLE REQUEST (20:08, module v3 21:08; work/perf4/batch-p4.sh, the module work/perf4/out over the 19:49 data, 17 runs): each fight with `-rub-fixed-step auto`, with pruning and the UI split, and with `-rub-max-step 0.1`; PlagueRoot also with `-rub-physics-iter 4,2`, without interpolation and with the three probes; Nestling with `-rub-animator-half NestlingLava`.
 
 ## Threads
 
