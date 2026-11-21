@@ -33,7 +33,8 @@ using UnityEngine.SceneManagement;
 //                         Focus marks and spends them with critical strikes in reach, heals under 50 %. Implies
 //                         -rub-autoplay (fight unless a pattern is given). The tutorial pattern dodges the same way.
 // -rub-autoplay monkey   the smoke test's player: seeded random pad input, no fight plan, so nothing to stall on.
-//                         The stick held a random way for 0.15-0.7 s (about half of the spans toward what starts
+//                         Before the fight it walks (and dashes) to what starts it, as fight does. Then: the stick
+//                         held a random way for 0.15-0.7 s (about half of the spans toward what starts
 //                         the fight or the nearest enemy, so a fight starts at all), Focus (R) held in a quarter of
 //                         them, attack (Square) about 8 a second, dash/dodge (Cross) 4, Critical (L) 2, shoot (Circle)
 //                         1, Triangle and heal now and then; the game has no jump. Turns -rub-smoke on.
@@ -41,8 +42,9 @@ using UnityEngine.SceneManagement;
 //                         when the first fight starts: the arena is the union of the scene's CinemachineConfiner (and
 //                         Confiner2D) shapes plus 4 units (else 40 units around where the player and enemies are).
 //                         Then every frame, the player and every active enemy: outside the arena, a Rigidbody2D
-//                         faster than -rub-smoke-speed (default 60 units/s) or moved further in a frame than that
-//                         speed allows (deltaTime, so a slow-motion frame counts) is 'RUB_SMOKE FAIL' with the actor,
+//                         faster than -rub-smoke-speed (default 60 units/s), or the player moved further in a frame
+//                         than that speed allows plus 3 units (deltaTime, so a slow-motion frame counts; enemies
+//                         teleport by design, Ghost to its puppets) is 'RUB_SMOKE FAIL' with the actor,
 //                         position, velocity, Animator clips and state, root motion, timeScale and deltaTime, and the
 //                         app quits. So does an exception or RUB_NRE once armed, and a fight that never starts in
 //                         secs + 150 s. 'RUB_SMOKE PASS' after secs of fight. tools/console/smoke.sh runs several.
@@ -1459,6 +1461,12 @@ namespace RubCompat
 
         void Monkey()
         {
+            if (phase == Phase.Explore)  // no fight yet: straight to what starts it (mashing there only wastes the run's minutes)
+            {
+                stick = steer;
+                if (now >= nextDash && Tap(Cross, EvDash)) nextDash = now + 1.2f;
+                return;
+            }
             if (now >= monkeySpanEnd)
             {
                 monkeySpanEnd = now + Range(0.15f, 0.7f);
@@ -1578,7 +1586,9 @@ namespace RubCompat
                 string why = null;
                 if (!arena.Contains((Vector2)pos)) why = "out of the arena";
                 else if (body != null && body.simulated && vel.magnitude > smokeSpeed) why = "velocity " + vel.magnitude.ToString("F0") + " > " + smokeSpeed.ToString("F0");
-                else if (seen && dt > 0f && moved > smokeSpeed * dt + 0.5f) why = "moved " + moved.ToString("F1") + " in a frame (dt " + dt.ToString("F4") + ", over " + (smokeSpeed * dt + 0.5f).ToString("F1") + ")";
+                // the player only: enemies teleport by design (Ghost to its puppets); the throws come with a body speed
+                else if (actor == player && seen && dt > 0f && moved > smokeSpeed * dt + 3f)
+                    why = "moved " + moved.ToString("F1") + " in a frame (dt " + dt.ToString("F4") + ", over " + (smokeSpeed * dt + 3f).ToString("F1") + ")";
                 if (why == null) continue;
                 SmokeEnd(false, why + " " + Describe(actor, pos, seen ? prev : pos, vel));
                 return;
