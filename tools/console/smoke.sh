@@ -1,6 +1,6 @@
 #!/bin/bash
 # The smoke test (docs/emulator.md, "Smoke test"): several fight scenes at once on green's Vita3K, one instance each,
-# with -rub-autoplay $([[ $MODE == fight ]] && echo fight || echo monkey) -rub-god -rub-smoke (compat/Autoplay.cs); PASS/FAIL per scene from the game's
+# with -rub-autoplay monkey (or fight, -m) -rub-god -rub-smoke (compat/Autoplay.cs); PASS/FAIL per scene from the game's
 # 'RUB_SMOKE' line. From the repo root:
 #   bash tools/console/smoke.sh [-a APP] [-s SECS] [-i "8 9 10 11 12"] [-e "extra flags"] [-r seed] [-m monkey|fight] [scenes...]
 #     APP: an installed title ID whose code module has the smoke mode (default RUBI00008); SECS: fight seconds
