@@ -847,6 +847,32 @@ The console's battery went flat at 20:42 during F3 (Nestling at 166 MHz); F3-F6 
 - The rewritten step counters read `player.perfectDashFrameCount += FrameCosts.StepTicks();` and `for (int i = 0; i < Attr.perfectDodgeFrameInHurtStart; i += FrameCosts.StepTicks())` (ilspy of work/perf4/assemblies).
 - PlagueRoot's contacts (Vita3K, `-rub-physics-report`): 46-68 trigger contacts between the 22 segment BodyColliders and three arena-wide Default triggers (CameraCollider, Run_GroundCollider, InArea_Detec); Default has message receivers, so the per-layer prune keeps them. Few colliders rebuild (8 in a sampled frame, the player's when she flips).
 
+### The first target: a steady 30 fps
+
+The user's near-term target is a steady 30 fps in every fight (p95 under 33 ms), then 60.
+The game has a Half V-Sync mode: `DataSaver.ApplyFrameRateMode` sets `QualitySettings.vSyncCount` 1 for VSync, 2 for HalfVSync, or 0 and a `targetFrameRate`.
+`-rub-fps 30` (compat/Perf4.cs) holds vSyncCount 2 whatever the save says, checked every frame; `-rub-fps 30t` holds vSyncCount 0 and targetFrameRate 30, in case the PS Vita player ignores vSyncCount 2; `-rub-fps 60` holds 1.
+Vita3K honours vSyncCount 2 (Ghost's fight frame median 34.3 ms with it); the console is to say.
+
+At a steady 30 fps `-rub-fixed-step auto` runs exactly one physics step a frame, where the levels' 0.016 s step now runs 2.4-4.4.
+From the 18:15 console phases (physics a frame divided by steps a frame), a step costs about 1.0 ms in Ghost, 1.3 in Nestling, 1.9 in EyesTree and 3.6 in PlagueRoot, so at 30 fps the auto step saves about 1.4, 2.6, 4.7 and 12.4 ms (estimates).
+That alone brings no fight's p95 under 33 ms: script Update (8-12 ms), the Director's animation (3.4-7.8 ms) and rendering (8-16 ms) are next.
+
+### The game's own Switch cuts
+
+The PC build keeps the game's Switch optimisations as classes whose switch, `IsSwitchRuntime`, is a false constant, so the compiler left some of them empty.
+Those that bear on the fights' frame:
+
+| Class | Where | What it did on the Switch | Here |
+| --- | --- | --- | --- |
+| SwitchFocusBarThrottle | every focus item (3 Animators each; 9 items in EyesTree's fight, 27 of its 43-52 enabled Animators) | turns the ring Animator off and evaluates it by hand only when the ring's state or fill changes (1/64 steps, at most every second frame); FocusItem already leaves the alpha it owns to it | `Attach` returned null; rewriter RestoreSwitchCuts makes it add the throttle again: `-rub-focus-throttle on` |
+| SwitchAnimatorIdleSleep | EyesTreeLevel's 176 TreeRoot parts | a part's Animator off while it rests in its 0-length idle pose; TreeRootLine wakes them (`Wake(hold: true)`) before they move | LateUpdate was empty; it now calls `SwitchCuts.IdleSleep` with its fields: `-rub-idle-sleep on` |
+| PlagueRootMaskCameraThrottle | PlagueRootLevel's PoisonGroundMaskCamera (content PoisonWater), ShadowInPlatformMaskCamera, ShadowInWaterMaskCamera | each mask camera draws every 5th frame (the scene's `switchUpdateInterval`), and not while its content is gone | LateUpdate was empty; it now calls `SwitchCuts.MaskThrottle`: `-rub-mask-throttle switch\|n` (one more frame when content goes, so the mask clears; again when the target texture changes) |
+| SwitchLowResFog | EyesTreeLevel (3), PlagueLevel (1) | the white fog particles drawn at 1/4 resolution into a texture | mostly stripped; not restored yet |
+| SwitchAnimatorHalfRate | nowhere in the scenes | | |
+
+Also on the list, not yet looked at: SwitchVolumeDofOff (6-9 per level), SwitchFullScreenLightMode and SwitchGrabJoinGroup (Ghost), SwitchGrabLightGroup (EyesTree), SwitchGrabLightShare (PlagueLevel).
+
 ### Console requests
 
 perf4's CONSOLE REQUEST (20:08, module v3 21:08; work/perf4/batch-p4.sh, the module work/perf4/out over the 19:49 data, 17 runs): each fight with `-rub-fixed-step auto`, with pruning and the UI split, and with `-rub-max-step 0.1`; PlagueRoot also with `-rub-physics-iter 4,2`, without interpolation and with the three probes; Nestling with `-rub-animator-half NestlingLava`.
