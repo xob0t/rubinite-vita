@@ -32,6 +32,20 @@ using UnityEngine.SceneManagement;
 //                         trigger or projectile in reach, and the game's own perfect-dodge window after a hit), builds
 //                         Focus marks and spends them with critical strikes in reach, heals under 50 %. Implies
 //                         -rub-autoplay (fight unless a pattern is given). The tutorial pattern dodges the same way.
+// -rub-autoplay monkey   the smoke test's player: seeded random pad input, no fight plan, so nothing to stall on.
+//                         The stick held a random way for 0.15-0.7 s (about half of the spans toward what starts
+//                         the fight or the nearest enemy, so a fight starts at all), Focus (R) held in a quarter of
+//                         them, attack (Square) about 8 a second, dash/dodge (Cross) 4, Critical (L) 2, shoot (Circle)
+//                         1, Triangle and heal now and then; the game has no jump. Turns -rub-smoke on.
+// -rub-smoke [secs]       the bounds watchdog (also with monkey; secs: how long the fight runs, default 90). It arms
+//                         when the first fight starts: the arena is the union of the scene's CinemachineConfiner (and
+//                         Confiner2D) shapes plus 4 units (else 40 units around where the player and enemies are).
+//                         Then every frame, the player and every active enemy: outside the arena, a Rigidbody2D
+//                         faster than -rub-smoke-speed (default 60 units/s) or moved further in a frame than that
+//                         speed allows (deltaTime, so a slow-motion frame counts) is 'RUB_SMOKE FAIL' with the actor,
+//                         position, velocity, Animator clips and state, root motion, timeScale and deltaTime, and the
+//                         app quits. So does an exception or RUB_NRE once armed, and a fight that never starts in
+//                         secs + 150 s. 'RUB_SMOKE PASS' after secs of fight. tools/console/smoke.sh runs several.
 // -rub-autoplay-seed <n>  the schedule's seed (default 1): same seed, same sequence of decisions.
 // -rub-god                so a long run stays in the fight (checked 10 times a second, by reflection): the level's own
 //                         'can die' switch is off (LevelManager.enableDead's GameObject, which the game turns off in
@@ -74,10 +88,11 @@ namespace RubCompat
             }
         }
 
-        enum Mode { Fight, Walk, Tutorial }
+        enum Mode { Fight, Walk, Tutorial, Monkey }
 
         internal static bool InFight;    // fighting a live target now (FrameStats' fight frames)
-        static bool active, god, win, careful;
+        static bool active, god, win, careful, smoke;
+        static float smokeSecs = 90f, smokeSpeed = 60f;
         static Mode mode;
         static int buttons;              // the bot's buttons this frame, bit n = JoystickButton0 + n
         static Vector2 stick;
@@ -88,7 +103,13 @@ namespace RubCompat
             string[] args = ProbeFiles.Args;
             if (!Requested) return;
             string pattern = RubFlags.Optional(args, "-rub-autoplay") ?? "fight";
-            mode = pattern == "walk" ? Mode.Walk : pattern == "tutorial" ? Mode.Tutorial : Mode.Fight;
+            mode = pattern == "walk" ? Mode.Walk : pattern == "tutorial" ? Mode.Tutorial : pattern == "monkey" ? Mode.Monkey : Mode.Fight;
+            smoke = mode == Mode.Monkey || RubFlags.Has(args, "-rub-smoke");
+            string secs = RubFlags.Optional(args, "-rub-smoke");
+            float parsed;
+            if (secs != null && float.TryParse(secs, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out parsed)) smokeSecs = parsed;
+            smokeSpeed = RubFlags.Number(args, "-rub-smoke-speed", 60f);
+            if (smoke) Application.logMessageReceived += SmokeLog;
             win = RubFlags.Has(args, "-rub-autoplay-win") || pattern == "win";
             careful = win || mode == Mode.Tutorial;
             bool godAsked = RubFlags.Has(args, "-rub-god");
@@ -100,8 +121,9 @@ namespace RubCompat
             bot = go.AddComponent<Autoplay>();
             bot.rng = new System.Random(seed);
             Debug.Log("RUB_AUTOPLAY start pattern=" + mode.ToString().ToLowerInvariant() + " win=" + (win ? 1 : 0) + " seed=" + seed + " god=" + (god ? 1 : 0) +
+                      (smoke ? " smoke=" + smokeSecs + "s speed=" + smokeSpeed : "") +
                       (godAsked && !god ? " (-rub-god ignored: " + (win ? "-rub-autoplay-win" : "tutorial") + ")" : "") +
-                      (pattern != "fight" && pattern != "walk" && pattern != "tutorial" && pattern != "win" ? " (unknown pattern '" + pattern + "': fight)" : ""));
+                      (pattern != "fight" && pattern != "walk" && pattern != "tutorial" && pattern != "win" && pattern != "monkey" ? " (unknown pattern '" + pattern + "': fight)" : ""));
         }
 
         // The native device's reads (rewriter/Autoplay.cs puts these in RubVitaInputDevice.Update): the bot's state added
@@ -349,7 +371,11 @@ namespace RubCompat
                 nextDodge = now + Range(2f, 4f);
             }
             InFight = phase == Phase.Fight || phase == Phase.Walk || (phase == Phase.Tutorial && lesson >= 0);  // walk: the walking frames count as the 'fight' total
-            switch (phase)
+            if (mode == Mode.Monkey)
+            {
+                if (player != null || levelNoPlayer) Monkey();
+            }
+            else switch (phase)
             {
                 case Phase.Cutscene:
                     if (now >= nextSkip && now - phaseSince > 1f)
@@ -1418,6 +1444,270 @@ namespace RubCompat
             if (mode == Mode.Tutorial && tutorialDoing.Length > 0) line.Append(" tutorial=").Append(tutorialDoing.Replace(' ', '_')).Append(lesson >= 0 ? "/step" + lessonStep : "");
             line.Append(" scene=").Append(sceneName);
             Debug.Log(line.ToString());
+        }
+
+        // ---- -rub-autoplay monkey: seeded mashing ----
+        float monkeySpanEnd;
+        Vector2 monkeyDir;
+        bool monkeyAim, monkeyBias;
+
+        void Mash(int button, float perSecond, int ev)
+        {
+            float p = 1f - Mathf.Exp(-perSecond * Mathf.Max(Time.unscaledDeltaTime, 0.001f));
+            if (rng.NextDouble() < p) Tap(button, ev);
+        }
+
+        void Monkey()
+        {
+            if (now >= monkeySpanEnd)
+            {
+                monkeySpanEnd = now + Range(0.15f, 0.7f);
+                double r = rng.NextDouble();
+                monkeyBias = r >= 0.1 && r < 0.55;
+                float angle = Range(0f, Mathf.PI * 2f);
+                monkeyDir = r < 0.1 ? Vector2.zero : new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+                monkeyAim = rng.NextDouble() < 0.25;
+                events[EvMove]++;
+            }
+            Vector2 dir = monkeyDir;
+            if (monkeyBias)  // toward the fight: the way to the target, or to what starts the fight
+            {
+                float distance;
+                Vector2 toTarget = target != null ? ToTarget(out distance) : Vector2.zero;
+                dir = target != null ? (approachSteered ? approach : toTarget) : steer;
+                if (dir.sqrMagnitude < 0.01f) dir = monkeyDir;
+            }
+            stick = dir;
+            if (monkeyAim) hold[R] = true;
+            Mash(Square, 8f, EvAttack);
+            Mash(Cross, 4f, EvDash);
+            Mash(L, 2f, EvCrit);
+            Mash(Circle, 1f, EvShoot);
+            Mash(Triangle, 0.7f, EvSkip);
+            Mash(Up, 0.3f, EvHeal);
+        }
+
+        // ---- -rub-smoke: the bounds watchdog (LateUpdate: after this frame's moves) ----
+        static string smokeFailure;     // from the log callback: an exception or RUB_NRE once armed
+        static bool smokeArmed, smokeDone;
+        float smokeArmedAt;
+        Rect arena;
+        string arenaFrom = "";
+        readonly Dictionary<int, Vector3> lastPositions = new Dictionary<int, Vector3>();
+        readonly List<Component> actors = new List<Component>();
+        float nextActorScan;
+        static Type[] confinerTypes;
+
+        static void SmokeLog(string message, string stack, LogType type)
+        {
+            if (!smokeArmed || smokeDone || smokeFailure != null) return;
+            if (type == LogType.Exception || message != null && message.Contains("RUB_NRE"))
+            {
+                string first = stack == null ? "" : stack.Split('\n')[0];
+                smokeFailure = "exception " + (message ?? "").Replace('\n', ' ') + " at " + first.Trim();
+            }
+        }
+
+        void LateUpdate()
+        {
+            if (!smoke || smokeDone) return;
+            try
+            {
+                SmokeCheck();
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_SMOKE check failed: " + e.GetType().Name + " " + e.Message);
+            }
+        }
+
+        void SmokeCheck()
+        {
+            if (!smokeArmed)
+            {
+                if (phase == Phase.Fight && player != null)
+                {
+                    smokeArmed = true;
+                    smokeArmedAt = now;
+                    Arena();
+                    Debug.Log("RUB_SMOKE armed at " + T() + " scene=" + sceneName + " arena=" + Show(arena) + " from " + arenaFrom + " speed=" + smokeSpeed + " secs=" + smokeSecs);
+                }
+                else if (now - started > smokeSecs + 150f) SmokeEnd(false, "nofight: no fight started in " + (now - started).ToString("F0") + " s, phase=" + phase + " scene=" + sceneName);
+                return;
+            }
+            if (smokeFailure != null)
+            {
+                SmokeEnd(false, smokeFailure);
+                return;
+            }
+            if (now - smokeArmedAt >= smokeSecs)
+            {
+                SmokeEnd(true, "fight " + smokeSecs.ToString("F0") + " s in " + sceneName + ", actors in the arena, no exception; events=" + Totals());
+                return;
+            }
+            if (player == null) return;  // a cutscene hiding her: checked again when she's back
+            if (now >= nextActorScan)
+            {
+                nextActorScan = now + 1f;
+                actors.Clear();
+                actors.Add(player);
+                if (boss != null) actors.Add(boss);
+                ScanEnemies();
+                foreach (UnityEngine.Object o in scanned)
+                {
+                    var c = o as Component;
+                    if (c != null && !actors.Contains(c)) actors.Add(c);
+                }
+            }
+            float dt = Time.deltaTime;
+            foreach (Component actor in actors)
+            {
+                if (actor == null || !actor.gameObject.activeInHierarchy)
+                {
+                    if (actor != null) lastPositions.Remove(actor.GetInstanceID());
+                    continue;
+                }
+                int id = actor.GetInstanceID();
+                Vector3 pos = actor.transform.position;
+                Vector3 prev;
+                bool seen = lastPositions.TryGetValue(id, out prev);
+                lastPositions[id] = pos;
+                var body = actor.GetComponent<Rigidbody2D>();
+                Vector2 vel = body != null ? body.velocity : Vector2.zero;
+                float moved = seen ? ((Vector2)(pos - prev)).magnitude : 0f;
+                string why = null;
+                if (!arena.Contains((Vector2)pos)) why = "out of the arena";
+                else if (body != null && body.simulated && vel.magnitude > smokeSpeed) why = "velocity " + vel.magnitude.ToString("F0") + " > " + smokeSpeed.ToString("F0");
+                else if (seen && dt > 0f && moved > smokeSpeed * dt + 0.5f) why = "moved " + moved.ToString("F1") + " in a frame (dt " + dt.ToString("F4") + ", over " + (smokeSpeed * dt + 0.5f).ToString("F1") + ")";
+                if (why == null) continue;
+                SmokeEnd(false, why + " " + Describe(actor, pos, seen ? prev : pos, vel));
+                return;
+            }
+        }
+
+        string Describe(Component actor, Vector3 pos, Vector3 prev, Vector2 vel)
+        {
+            var line = new StringBuilder();
+            line.Append(actor == player ? "player " : "").Append(actor.GetType().Name).Append('/').Append(actor.name)
+                .Append(" pos=").Append(pos.ToString("F2")).Append(" prev=").Append(prev.ToString("F2")).Append(" vel=").Append(vel.ToString("F1"));
+            var animator = Get(actor, "animator") as Animator;
+            if (animator == null) animator = actor.GetComponentInChildren<Animator>();
+            if (animator != null)
+            {
+                line.Append(" anim=");
+                AnimatorClipInfo[] clips = animator.GetCurrentAnimatorClipInfo(0);
+                for (int i = 0; i < clips.Length; i++)
+                    if (clips[i].clip != null) line.Append(i > 0 ? "+" : "").Append(clips[i].clip.name).Append('@').Append(clips[i].weight.ToString("F2"));
+                AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
+                line.Append(" stateHash=").Append(info.shortNameHash).Append(" t=").Append(info.normalizedTime.ToString("F2")).Append(" speed=").Append(animator.speed.ToString("F2"))
+                    .Append(" rootMotion=").Append(animator.applyRootMotion).Append(" hasRoot=").Append(animator.hasRootMotion).Append(" update=").Append(animator.updateMode);
+            }
+            object controller = Get(actor, "animatorController");
+            object current = controller == null ? null : Get(controller, "currentAnimation");
+            if (current != null) line.Append(" gameAnim=").Append(current);
+            object state = Get(actor, "state");
+            if (state != null) line.Append(" state=").Append(state);
+            line.Append(" timeScale=").Append(Time.timeScale.ToString("F3")).Append(" dt=").Append(Time.deltaTime.ToString("F4"))
+                .Append(" fixedDt=").Append(Time.fixedDeltaTime.ToString("F4")).Append(" player=").Append(stateName).Append(" t=").Append((now - smokeArmedAt).ToString("F1"))
+                .Append(" scene=").Append(sceneName).Append(" arena=").Append(Show(arena));
+            return line.ToString();
+        }
+
+        static string Show(Rect r)
+        {
+            return "(" + r.xMin.ToString("F1") + ".." + r.xMax.ToString("F1") + ", " + r.yMin.ToString("F1") + ".." + r.yMax.ToString("F1") + ")";
+        }
+
+        // The arena: the union of the confiners' shapes (a disabled shape's bounds are empty: then its points), plus 4.
+        void Arena()
+        {
+            if (confinerTypes == null)
+                confinerTypes = new[] { FindType("Cinemachine.CinemachineConfiner"), FindType("Cinemachine.CinemachineConfiner2D") };
+            bool any = false;
+            Rect r = new Rect();
+            int shapes = 0;
+            foreach (Type type in confinerTypes)
+            {
+                if (type == null) continue;
+                foreach (UnityEngine.Object o in Resources.FindObjectsOfTypeAll(type))
+                {
+                    var c = o as Component;
+                    if (c == null || !c.gameObject.scene.IsValid()) continue;  // prefabs and assets
+                    var shape = Get(c, "m_BoundingShape2D") as Collider2D;
+                    if (shape == null) continue;
+                    Rect b;
+                    if (!ShapeRect(shape, out b)) continue;
+                    r = any ? Union(r, b) : b;
+                    any = true;
+                    shapes++;
+                }
+            }
+            if (any)
+            {
+                arenaFrom = shapes + " confiner shape(s)";
+                arena = Grow(r, 4f);
+                return;
+            }
+            Vector2 p = player.transform.position;
+            r = new Rect(p, Vector2.zero);
+            ScanEnemies();
+            foreach (UnityEngine.Object o in scanned)
+            {
+                var c = o as Component;
+                if (c != null && c.gameObject.activeInHierarchy) r = Union(r, new Rect(c.transform.position, Vector2.zero));
+            }
+            arenaFrom = "no confiner: the player and enemies + 40";
+            arena = Grow(r, 40f);
+        }
+
+        static bool ShapeRect(Collider2D shape, out Rect rect)
+        {
+            Bounds b = shape.bounds;
+            if (b.size.sqrMagnitude > 0.01f)
+            {
+                rect = new Rect(b.min.x, b.min.y, b.size.x, b.size.y);
+                return true;
+            }
+            var polygon = shape as PolygonCollider2D;
+            rect = new Rect();
+            if (polygon == null || polygon.pathCount == 0) return false;
+            bool first = true;
+            for (int i = 0; i < polygon.pathCount; i++)
+                foreach (Vector2 point in polygon.GetPath(i))
+                {
+                    Vector2 w = shape.transform.TransformPoint(point + polygon.offset);
+                    rect = first ? new Rect(w, Vector2.zero) : Union(rect, new Rect(w, Vector2.zero));
+                    first = false;
+                }
+            return !first;
+        }
+
+        static Rect Union(Rect a, Rect b)
+        {
+            return Rect.MinMaxRect(Mathf.Min(a.xMin, b.xMin), Mathf.Min(a.yMin, b.yMin), Mathf.Max(a.xMax, b.xMax), Mathf.Max(a.yMax, b.yMax));
+        }
+
+        static Rect Grow(Rect r, float margin)
+        {
+            return Rect.MinMaxRect(r.xMin - margin, r.yMin - margin, r.xMax + margin, r.yMax + margin);
+        }
+
+        void SmokeEnd(bool pass, string what)
+        {
+            smokeDone = true;
+            active = false;  // no more presses
+            buttons = 0;
+            stick = Vector2.zero;
+            Debug.Log("RUB_SMOKE " + (pass ? "PASS " : "FAIL ") + what);
+            if (!pass)
+            {
+                var others = new StringBuilder("RUB_SMOKE actors:");
+                foreach (Component a in actors)
+                    if (a != null && a.gameObject.activeInHierarchy) others.Append(' ').Append(a.GetType().Name).Append(a.transform.position.ToString("F1"));
+                Debug.Log(others.ToString());
+            }
+            FrameStats.Final("smoke");
+            Application.Quit();
         }
 
         // Windows test players built from work/memperf/WProject have an older bot of their own (RubAutoPlay, a virtual
