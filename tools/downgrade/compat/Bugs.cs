@@ -1,6 +1,9 @@
 // rubinite-bugs: fixes and probes for the Vita3K playtest bugs (work/HANDOFF.md 'bugs:' lines).
 //   -rub-root-motion on|off   (default on) RootMotion below: the clips' root curves move the characters again.
 //   -rub-root-motion-file <path>  test builds: the root curve table from a file (else Resources RubBugs/RootMotion).
+//   -rub-timeline-root on|off (default on) TimelineRoot below: the timelines' root offsets (cutscene walks end where
+//                     Unity 6 puts them); -rub-timeline-root-log for RUB_TLROOT lines of what it writes.
+//   -rub-ripple-grab off|game (PS Vita default off) RippleGrab below: PlagueRoot's grab-distortion ripples ([G] black blob).
 //   -rub-bugs-probe   RUB_BUGS lines: the player's and the training dummies' root motion (Animator.velocity,
 //                     deltaPosition, hasRootMotion, Actor.velocity, Rigidbody2D.velocity) every frame while the player
 //                     dashes or a DimonCore swings, and a census of the Animators that have an OnAnimatorMove script.
@@ -9,6 +12,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Playables;
 
 namespace RubCompat
 {
@@ -23,11 +28,13 @@ namespace RubCompat
     // (LateUpdate runs right after the animators, where Unity calls OnAnimatorMove).
     public static class RootMotion
     {
-        class Curve
+        internal class Curve
         {
             internal float start, stop;
             internal float[] time;
             internal Vector3[] value, inSlope, outSlope;
+
+            internal bool moves;
 
             internal Vector3 At(float t)
             {
@@ -124,6 +131,7 @@ namespace RubCompat
                 c.value[k] = new Vector3(F(w[1]), F(w[2]), F(w[3]));
                 c.inSlope[k] = new Vector3(F(w[4]), F(w[5]), F(w[6]));
                 c.outSlope[k] = new Vector3(F(w[7]), F(w[8]), F(w[9]));
+                if (k > 0 && (c.value[k] - c.value[0]).sqrMagnitude > 1e-8f) c.moves = true;
             }
             return c;
         }
@@ -136,7 +144,7 @@ namespace RubCompat
         }
 
         // The clip's root curve: by name, and by length where names repeat (equal curves where name and length agree).
-        static Curve Of(AnimationClip clip)
+        internal static Curve Of(AnimationClip clip)
         {
             if (clip == null) return null;
             int id = clip.GetInstanceID();
@@ -144,22 +152,31 @@ namespace RubCompat
             if (byClip.TryGetValue(id, out c)) return c;
             if (byName == null) Load();
             List<string> lines;
+            string first = null;
             if (byName.TryGetValue(clip.name, out lines))
                 foreach (string line in lines)
                 {
                     Curve k = Parse(line);
                     if (Mathf.Abs((k.stop - k.start) - clip.length) < 0.002f)
                     {
-                        c = k;
-                        break;
+                        if (c == null) { c = k; first = line.Substring(line.IndexOf('	')); }
+                        else if (line.Substring(line.IndexOf('	')) != first) ambiguous.Add(id);  // same name and length, another curve
                     }
                 }
             byClip[id] = c;
             return c;
         }
 
+        static readonly HashSet<int> ambiguous = new HashSet<int>();
+
+        // Whether Of(clip) may be another clip's curve (a few recorded clips share name and length).
+        internal static bool Ambiguous(AnimationClip clip)
+        {
+            return clip != null && ambiguous.Contains(clip.GetInstanceID());
+        }
+
         // The root position at a state's normalized time: looping states add a cycle's motion per loop.
-        static Vector3 Position(Curve c, float nt, bool loop)
+        internal static Vector3 Position(Curve c, float nt, bool loop)
         {
             float length = c.stop - c.start;
             if (!loop) return c.At(c.start + Mathf.Clamp01(nt) * length);
@@ -243,6 +260,733 @@ namespace RubCompat
         }
     }
 
+    // Timeline root offsets (rubinite-bugs (3)). The game's timelines move characters, cameras and props by the root
+    // position curves of their clips, and all 250 tracks that do use Unity's "Apply Transform Offsets": the root goes
+    // to track offset * (clip offset * (curve - the curve at the clip's start, if 'remove start offset')), absolute, in
+    // the parent's space. Unity6.cs's stand-ins for Timeline's internal offset playables are pass-throughs (2018.2's
+    // own would do nothing for an Animator without an Avatar, and none has one), so the port played the raw curves:
+    // Nestling's walk-in (infinite clip offset -13.16,-5.44) sent the player to the arena's right edge instead of the
+    // bottom, and the fight began with her on the lava; Mira's 'parked at x=100' clips left her on screen; 98 tracks
+    // differ in all. Here each offset stand-in registers its offset, and after the animators have run (a player loop
+    // step right before the LateUpdate scripts) each bound Animator's root is written as Unity 6 would: the clips'
+    // root curves (Resources RubBugs/RootMotion, RootMotion.Of) at their playables' times, offsets applied, mixed by
+    // the graph's weights, the weight no clip has going to the Animator's pose from when the graph was built. Tracks
+    // whose root would be what 2018.2 writes anyway (no offsets, no moving curve) are left alone.
+    //   -rub-timeline-root on|off   (default on)     -rub-timeline-root-log   a line per written root every 2 s
+    public static class TimelineRoot
+    {
+        struct Offset
+        {
+            internal Vector3 position;
+            internal Quaternion rotation;
+        }
+
+        struct Pose
+        {
+            internal Vector3 position;
+            internal Quaternion rotation;
+        }
+
+        class Graph
+        {
+            internal PlayableGraph graph;
+            internal readonly Dictionary<int, Pose> defaults = new Dictionary<int, Pose>();
+        }
+
+        // One evaluation of a subtree: the weighted sums of the root positions and rotations under it, and their weight.
+        struct Sum
+        {
+            internal Vector3 position;
+            internal Vector4 rotation;
+            internal float weight;
+            internal bool differs, moves, offset;
+        }
+
+        static bool on = true, log, installed;
+        static readonly List<Graph> graphs = new List<Graph>();
+        // Keyed by handle (handles carry a version, so a destroyed graph's never match a new one's); emptied when no
+        // registered graph is left.
+        static readonly Dictionary<PlayableHandle, Offset> offsets = new Dictionary<PlayableHandle, Offset>();
+        static readonly Dictionary<PlayableHandle, bool> overrideLoop = new Dictionary<PlayableHandle, bool>();
+        static readonly Dictionary<PlayableHandle, bool> loopTime = new Dictionary<PlayableHandle, bool>();
+        static readonly Dictionary<PlayableHandle, bool> removeStart = new Dictionary<PlayableHandle, bool>();
+        static readonly Dictionary<int, Quaternion> written = new Dictionary<int, Quaternion>();
+        static MethodInfo getRemoveStartOffset;
+        static int ranFrame = -1, writes;
+        static float nextLog;
+
+        internal static void Configure(string[] args)
+        {
+            on = RubFlags.Value(args, "-rub-timeline-root", "on", "on") == "on";
+            log = RubFlags.Has(args, "-rub-timeline-root-log");
+            getRemoveStartOffset = typeof(AnimationClipPlayable).GetMethod("GetRemoveStartOffset", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Debug.Log("RUB_TLROOT " + (on ? "on" : "off") + (getRemoveStartOffset == null ? " (no GetRemoveStartOffset: start offsets kept)" : ""));
+            if (on) Install();
+        }
+
+        // A step right before the LateUpdate scripts (after the directors and animators), and a LateUpdate fallback
+        // for the frames where a later SetPlayerLoop dropped the step.
+        static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            var loop = UnityEngine_Experimental_LowLevel_PlayerLoop.GetCurrentPlayerLoop();
+            var top = loop.subSystemList;
+            bool placed = false;
+            for (int t = 0; top != null && t < top.Length && !placed; t++)
+            {
+                if (top[t].type == null || top[t].type.Name != "PreLateUpdate" || top[t].subSystemList == null) continue;
+                var steps = new List<UnityEngine.Experimental.LowLevel.PlayerLoopSystem>(top[t].subSystemList);
+                int at = steps.FindIndex(x => x.type != null && x.type.Name == "ScriptRunBehaviourLateUpdate");
+                if (at < 0) at = steps.Count;
+                steps.Insert(at, new UnityEngine.Experimental.LowLevel.PlayerLoopSystem { type = typeof(TimelineRoot), updateDelegate = Run });
+                top[t].subSystemList = steps.ToArray();
+                placed = true;
+            }
+            if (placed)
+            {
+                loop.subSystemList = top;
+                UnityEngine_Experimental_LowLevel_PlayerLoop.SetPlayerLoop(loop);
+            }
+            var go = new GameObject("RubTimelineRoot");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideInHierarchy;
+            go.AddComponent<TimelineRootLate>();
+            Debug.Log("RUB_TLROOT step " + (placed ? "before PreLateUpdate.ScriptRunBehaviourLateUpdate" : "not placed (LateUpdate only)"));
+        }
+
+        // The AnimationOffsetPlayable stand-in (Unity6.cs) was made in this graph with this offset.
+        public static void Register(PlayableGraph graph, PlayableHandle handle, Vector3 position, Quaternion rotation)
+        {
+            if (!on) return;
+            if (rotation.x == 0f && rotation.y == 0f && rotation.z == 0f && rotation.w == 0f) rotation = Quaternion.identity;
+            offsets[handle] = new Offset { position = position, rotation = rotation };
+            for (int i = 0; i < graphs.Count; i++)
+                if (graphs[i].graph.Equals(graph)) return;
+            var g = new Graph { graph = graph };
+            // The bound Animators' poses now, while the graph is built and before it plays: Unity's default values,
+            // which the weight no clip has goes to (before the first clip, gaps between clips).
+            try
+            {
+                var director = graph.GetResolver() as PlayableDirector;
+                if (director != null && director.playableAsset != null)
+                    foreach (PlayableBinding binding in director.playableAsset.outputs)
+                    {
+                        if (binding.sourceObject == null) continue;
+                        UnityEngine.Object bound = director.GetGenericBinding(binding.sourceObject);
+                        Animator animator = bound as Animator;
+                        if (animator == null && bound is GameObject) animator = ((GameObject)bound).GetComponent<Animator>();
+                        if (animator == null) continue;
+                        Transform t = animator.transform;
+                        g.defaults[animator.GetInstanceID()] = new Pose { position = t.localPosition, rotation = t.localRotation };
+                    }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_TLROOT defaults not read: " + e.Message);
+            }
+            graphs.Add(g);
+        }
+
+        public static Vector3 GetPosition(PlayableHandle handle)
+        {
+            Offset o;
+            return offsets.TryGetValue(handle, out o) ? o.position : Vector3.zero;
+        }
+
+        public static Quaternion GetRotation(PlayableHandle handle)
+        {
+            Offset o;
+            return offsets.TryGetValue(handle, out o) ? o.rotation : Quaternion.identity;
+        }
+
+        public static void SetPosition(PlayableHandle handle, Vector3 value)
+        {
+            Offset o;
+            if (!offsets.TryGetValue(handle, out o)) return;
+            o.position = value;
+            offsets[handle] = o;
+        }
+
+        public static void SetRotation(PlayableHandle handle, Quaternion value)
+        {
+            Offset o;
+            if (!offsets.TryGetValue(handle, out o)) return;
+            o.rotation = value;
+            offsets[handle] = o;
+        }
+
+        // AnimationClipPlayable.SetOverrideLoopTime / SetLoopTime (2019.1, Unity6.cs): Timeline's choice, which 2018.2
+        // can't make (it plays the clip's own setting); the root follows Timeline's.
+        public static void SetLoop(PlayableHandle handle, bool? overrideValue, bool? loopValue)
+        {
+            if (!on) return;
+            if (overrideValue.HasValue) overrideLoop[handle] = overrideValue.Value;
+            if (loopValue.HasValue) loopTime[handle] = loopValue.Value;
+        }
+
+        // Playable.GetPlayableType in Timeline's AnimationOutputWeightProcessor.FindMixers (rewriter/Bugs.cs): the offset
+        // stand-ins are pass-through mixers, named here as no mixer (as Unity 6's AnimationOffsetPlayable isn't one).
+        public static Type PlayableType(ref Playable playable)
+        {
+            if (offsets.ContainsKey(playable.GetHandle())) return typeof(TimelineRoot);
+            return playable.GetPlayableType();
+        }
+
+        // AnimationClip.hasGenericRootTransform (Unity6.cs): Timeline adds its offset playables only for clips with a
+        // root curve.
+        public static bool HasRoot(AnimationClip clip)
+        {
+            return on && RootMotion.Of(clip) != null;
+        }
+
+        internal static void Late()
+        {
+            if (ranFrame != Time.frameCount) Run();
+        }
+
+        static void Run()
+        {
+            ranFrame = Time.frameCount;
+            if (!on || graphs.Count == 0) return;
+            bool logNow = log && Time.unscaledTime >= nextLog;
+            if (logNow) nextLog = Time.unscaledTime + 2f;
+            for (int gi = graphs.Count - 1; gi >= 0; gi--)
+            {
+                Graph g = graphs[gi];
+                if (!g.graph.IsValid())
+                {
+                    graphs.RemoveAt(gi);
+                    if (graphs.Count == 0) Clear();
+                    continue;
+                }
+                if (!g.graph.IsPlaying()) continue;
+                int outputs = g.graph.GetOutputCountByType<AnimationPlayableOutput>();
+                for (int oi = 0; oi < outputs; oi++)
+                {
+                    var output = (AnimationPlayableOutput)g.graph.GetOutputByType<AnimationPlayableOutput>(oi);
+                    Animator animator = output.GetTarget();
+                    if (animator == null || !animator.isActiveAndEnabled) continue;
+                    Playable source = output.GetSourcePlayable();
+                    if (!source.IsValid()) continue;
+                    int port = output.GetSourceOutputPort();
+                    Playable track = port >= 0 && port < source.GetInputCount() ? source.GetInput(port) : source;
+                    if (!track.IsValid()) continue;
+                    Transform t = animator.transform;
+                    int id = animator.GetInstanceID();
+                    Pose pose;
+                    if (!g.defaults.TryGetValue(id, out pose)) g.defaults[id] = pose = new Pose { position = t.localPosition, rotation = t.localRotation };
+                    // The rotation 2018.2 wrote this frame if it wrote one (a clip with a root rotation curve), else the default.
+                    Quaternion last, leafRotation = pose.rotation;
+                    if (written.TryGetValue(id, out last) && t.localRotation != last) leafRotation = t.localRotation;
+                    Sum s = Evaluate(track, pose.position, leafRotation, t.localPosition, 0);
+                    if (!s.offset || !(s.differs || s.moves)) continue;
+                    Vector3 position = s.position + pose.position * (1f - Mathf.Clamp01(s.weight));
+                    if (logNow)
+                        Debug.Log("RUB_TLROOT " + animator.name + " " + t.localPosition.ToString("F2") + " -> " + position.ToString("F2") + " w=" + s.weight.ToString("F2") +
+                                  (s.differs ? " offset" : "") + (s.moves ? " moves" : "") + " (" + (g.graph.GetResolver() as PlayableDirector) + ")");
+                    t.localPosition = position;
+                    if (s.differs && RotationOffset(track, 0))
+                    {
+                        Vector4 r = s.rotation + V(pose.rotation) * (1f - Mathf.Clamp01(s.weight));
+                        if (r.sqrMagnitude > 1e-8f)
+                        {
+                            r.Normalize();
+                            t.localRotation = new Quaternion(r.x, r.y, r.z, r.w);
+                            written[id] = t.localRotation;
+                        }
+                    }
+                    writes++;
+                }
+            }
+        }
+
+        static bool RotationOffset(Playable p, int depth)
+        {
+            if (depth > 24 || !p.IsValid()) return false;
+            Offset o;
+            if (offsets.TryGetValue(p.GetHandle(), out o) && Quaternion.Angle(o.rotation, Quaternion.identity) > 0.01f) return true;
+            int n = p.GetInputCount();
+            for (int i = 0; i < n; i++)
+                if (RotationOffset(p.GetInput(i), depth + 1)) return true;
+            return false;
+        }
+
+        static Vector4 V(Quaternion q) { return new Vector4(q.x, q.y, q.z, q.w); }
+
+        // q * (a weighted sum of quaternions) = the weighted sum of q * each.
+        static Vector4 Rotate(Quaternion q, Vector4 sum)
+        {
+            return V(q * new Quaternion(sum.x, sum.y, sum.z, sum.w));
+        }
+
+        static Sum Evaluate(Playable p, Vector3 defaultPosition, Quaternion leafRotation, Vector3 current, int depth)
+        {
+            var s = new Sum();
+            if (depth > 24 || !p.IsValid()) return s;
+            if (p.IsPlayableOfType<AnimationClipPlayable>())
+            {
+                var clipPlayable = (AnimationClipPlayable)p;
+                AnimationClip clip = clipPlayable.GetAnimationClip();
+                RootMotion.Curve c = RootMotion.Of(clip);
+                s.weight = 1f;
+                s.rotation = V(leafRotation);
+                if (c == null)
+                {
+                    s.position = defaultPosition;  // no root curve: the Animator's default
+                    return s;
+                }
+                if (RootMotion.Ambiguous(clip))
+                {
+                    s.position = current;  // 2018.2's own write of the clip's curve
+                    return s;
+                }
+                PlayableHandle h = p.GetHandle();
+                bool over, loop = clip.isLooping;
+                if (overrideLoop.TryGetValue(h, out over) && over) loopTime.TryGetValue(h, out loop);
+                float length = c.stop - c.start;
+                float nt = length > 0f ? (float)p.GetTime() / length : 0f;
+                Vector3 position = RootMotion.Position(c, nt, loop);
+                if (RemoveStart(clipPlayable, h))
+                {
+                    Vector3 start = c.At(c.start);
+                    position -= start;
+                    if (start.sqrMagnitude > 1e-8f) s.differs = true;
+                }
+                s.position = position;
+                s.moves = c.moves;
+                return s;
+            }
+            int n = p.GetInputCount();
+            bool layers = p.IsPlayableOfType<AnimationLayerMixerPlayable>();
+            for (int i = 0; i < n; i++)
+            {
+                float w = p.GetInputWeight(i);
+                if (w <= 0f) continue;
+                Sum c = Evaluate(p.GetInput(i), defaultPosition, leafRotation, current, depth + 1);
+                if (c.weight <= 0f) continue;
+                if (layers)
+                {
+                    // an override layer: what it covers replaces the layers under it
+                    float k = 1f - Mathf.Clamp01(w * c.weight);
+                    s.position = s.position * k + c.position * w;
+                    s.rotation = s.rotation * k + c.rotation * w;
+                    s.weight = s.weight * k + c.weight * w;
+                }
+                else
+                {
+                    s.position += c.position * w;
+                    s.rotation += c.rotation * w;
+                    s.weight += c.weight * w;
+                }
+                s.differs |= c.differs;
+                s.moves |= c.moves;
+                s.offset |= c.offset;
+            }
+            Offset o;
+            if (offsets.TryGetValue(p.GetHandle(), out o))
+            {
+                s.offset = true;
+                if (o.position.sqrMagnitude > 1e-8f || Quaternion.Angle(o.rotation, Quaternion.identity) > 0.01f) s.differs = true;
+                s.position = o.rotation * s.position + o.position * s.weight;
+                s.rotation = Rotate(o.rotation, s.rotation);
+            }
+            return s;
+        }
+
+        static bool RemoveStart(AnimationClipPlayable playable, PlayableHandle h)
+        {
+            bool value;
+            if (removeStart.TryGetValue(h, out value)) return value;
+            value = false;
+            try
+            {
+                if (getRemoveStartOffset != null) value = (bool)getRemoveStartOffset.Invoke(playable, null);
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_TLROOT GetRemoveStartOffset: " + e.Message);
+                getRemoveStartOffset = null;
+            }
+            removeStart[h] = value;
+            return value;
+        }
+
+        static void Clear()
+        {
+            if (log) Debug.Log("RUB_TLROOT no graph left: " + offsets.Count + " offsets dropped, " + writes + " writes so far");
+            offsets.Clear();
+            overrideLoop.Clear();
+            loopTime.Clear();
+            removeStart.Clear();
+            written.Clear();
+        }
+    }
+
+    public class TimelineRootLate : MonoBehaviour
+    {
+        void LateUpdate() { TimelineRoot.Late(); }
+    }
+
+    // bugs (3)'s probes, each off unless its flag is given (RUB_WATCH lines):
+    //   -rub-bugs-player <s>      the player's position and state every s seconds, and at each 'End cutscene'-sized jump.
+    //   -rub-bugs-slice           after a critical's screen slice: every sliced piece (SlicedSprite) that draws, with its
+    //                             layer, material, shader, the _MainTex its property block gives, its screen rectangle;
+    //                             then the game frozen 4 s (RUB_WATCH slice freeze) for an emulator screenshot.
+    //   -rub-bugs-mats <regex>    5 s after each scene load and every 20 s: the renderers whose material name matches,
+    //                             with shader, isSupported, queue, colours and textures (render textures: format, created).
+    //   -rub-bugs-ui <s>          s seconds after each scene load (and every 3*s): the visible UGUI graphics outside the
+    //                             screen-space-overlay canvases, and the renderers on TextMeshPro shaders, with screen rects.
+    //   -rub-bugs-at <x> <y>      every 10 s: the drawing renderers whose screen rectangle holds pixel (x, y) (top-left
+    //                             origin, 960x544), with layer, material, shader, keywords; at a slice also the Enemy layer's.
+    public class BugsWatch : MonoBehaviour
+    {
+        static float playerEvery = -1f, uiAfter = -1f, atX = -1f, atY = -1f;
+        float nextAt;
+        static bool slice;
+        static System.Text.RegularExpressions.Regex mats;
+        static Type gamePlayCore, sliceCore, slicedSprite, graphic, canvasType;
+        float nextPlayer, nextMats = -1f, nextUi = -1f;
+        int lastScene = -1;
+        bool lastSlice;
+        int sliceFrame = -1, freezes;
+        Vector3 lastPos;
+
+        internal static void Install(string[] args)
+        {
+            playerEvery = RubFlags.Number(args, "-rub-bugs-player", -1f);
+            uiAfter = RubFlags.Number(args, "-rub-bugs-ui", -1f);
+            int at = Array.IndexOf(args, "-rub-bugs-at");
+            if (at >= 0 && at + 2 < args.Length)
+            {
+                float.TryParse(args[at + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out atX);
+                float.TryParse(args[at + 2], NumberStyles.Float, CultureInfo.InvariantCulture, out atY);
+            }
+            slice = RubFlags.Has(args, "-rub-bugs-slice");
+            string m = RubFlags.Value(args, "-rub-bugs-mats");
+            if (m != null) mats = new System.Text.RegularExpressions.Regex(m);
+            if (playerEvery <= 0f && uiAfter <= 0f && !slice && mats == null && atX < 0f) return;
+            var go = new GameObject("RubBugsWatch");
+            DontDestroyOnLoad(go);
+            go.AddComponent<BugsWatch>();
+            Debug.Log("RUB_WATCH on: player " + playerEvery + " ui " + uiAfter + " slice " + slice + " mats " + m);
+        }
+
+        static Type Find(string name)
+        {
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type t = assembly.GetType(name, false);
+                if (t != null) return t;
+            }
+            return null;
+        }
+
+        static object Get(object target, string name)
+        {
+            if (target == null) return null;
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.FlattenHierarchy;
+            Type type = target as Type ?? target.GetType();
+            object self = target is Type ? null : target;
+            PropertyInfo property = type.GetProperty(name, flags);
+            if (property != null) return property.GetValue(self, null);
+            FieldInfo field = type.GetField(name, flags);
+            return field != null ? field.GetValue(self) : null;
+        }
+
+        static string Path(Transform t)
+        {
+            string p = t.name;
+            for (Transform u = t.parent; u != null; u = u.parent) p = u.name + "/" + p;
+            return p;
+        }
+
+        static string Screen(Bounds b)
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return "?";
+            Vector3 lo = cam.WorldToScreenPoint(b.min), hi = cam.WorldToScreenPoint(b.max);
+            return "x " + Mathf.Min(lo.x, hi.x).ToString("F0") + "-" + Mathf.Max(lo.x, hi.x).ToString("F0") + " y(top) " +
+                   (cam.pixelHeight - Mathf.Max(lo.y, hi.y)).ToString("F0") + "-" + (cam.pixelHeight - Mathf.Min(lo.y, hi.y)).ToString("F0");
+        }
+
+        static string Tex(Texture t)
+        {
+            if (t == null) return "null";
+            var rt = t as RenderTexture;
+            return t.name + " " + t.width + "x" + t.height + (rt != null ? " RT " + rt.format + " created=" + rt.IsCreated() : t is Texture2D ? " " + ((Texture2D)t).format : "");
+        }
+
+        static readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+
+        static string Mat(Renderer r)
+        {
+            Material m = r.sharedMaterial;
+            if (m == null) return "mat=null";
+            string s = "mat=" + m.name + " shader=" + (m.shader == null ? "null" : m.shader.name + (m.shader.isSupported ? "" : " UNSUPPORTED")) + " q=" + m.renderQueue;
+            if (m.HasProperty("_MainTex")) s += " matTex=" + Tex(m.GetTexture("_MainTex"));
+            r.GetPropertyBlock(block);
+            if (!block.isEmpty) s += " mpbTex=" + Tex(block.GetTexture("_MainTex"));
+            if (m.HasProperty("_Color")) s += " _Color=" + m.GetColor("_Color");
+            return s;
+        }
+
+        void Update()
+        {
+            try
+            {
+                int scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex;
+                if (scene != lastScene)
+                {
+                    lastScene = scene;
+                    if (mats != null) nextMats = Time.unscaledTime + 5f;
+                    if (uiAfter > 0f) nextUi = Time.unscaledTime + uiAfter;
+                }
+                if (playerEvery > 0f) PlayerWatch();
+                if (atX >= 0f && Time.unscaledTime >= nextAt)
+                {
+                    nextAt = Time.unscaledTime + 10f;
+                    AtDump("at", -1);
+                }
+                if (slice) SliceWatch();
+                if (nextMats > 0f && Time.unscaledTime >= nextMats)
+                {
+                    nextMats = Time.unscaledTime + 20f;
+                    MatsDump();
+                }
+                if (nextUi > 0f && Time.unscaledTime >= nextUi)
+                {
+                    nextUi = Time.unscaledTime + 3f * uiAfter;
+                    UiDump();
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_WATCH failed: " + e.GetType().Name + " " + e.Message + " " + e.StackTrace);
+                enabled = false;
+            }
+        }
+
+        void PlayerWatch()
+        {
+            if (gamePlayCore == null) gamePlayCore = Find("GamePlayCore");
+            var player = Get(Get(gamePlayCore, "Instance"), "player") as Component;
+            if (player == null) return;
+            Vector3 pos = player.transform.position;
+            bool jump = (pos - lastPos).sqrMagnitude > 1f;
+            lastPos = pos;
+            if (!jump && Time.unscaledTime < nextPlayer) return;
+            nextPlayer = Time.unscaledTime + playerEvery;
+            object combustion = Get(player, "combustion_Debuff");
+            Debug.Log("RUB_WATCH player " + pos.ToString("F2") + " state=" + Get(player, "state") + " active=" + player.gameObject.activeInHierarchy +
+                      (jump ? " JUMP" : "") + (combustion != null ? " combustion=" + Get(combustion, "value") : "") + " scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
+        }
+
+        void SliceWatch()
+        {
+            if (sliceCore == null) sliceCore = Find("SliceScreenCore");
+            if (slicedSprite == null) slicedSprite = Find("SlicedSprite");
+            bool active = Equals(Get(sliceCore, "IsSliceActive"), true);
+            if (active != lastSlice)
+            {
+                lastSlice = active;
+                sliceFrame = 0;
+                Debug.Log("RUB_WATCH slice " + (active ? "ON" : "off") + " f" + Time.frameCount);
+            }
+            if (sliceFrame < 0) return;
+            sliceFrame++;
+            if (sliceFrame != 2 && sliceFrame != 20) return;
+            int n = 0;
+            if (slicedSprite != null)
+                foreach (UnityEngine.Object o in FindObjectsOfType(slicedSprite))
+                {
+                    var c = (Component)o;
+                    var r = c.GetComponent<Renderer>();
+                    if (r == null || !r.enabled || !c.gameObject.activeInHierarchy) continue;
+                    Debug.Log("RUB_WATCH piece +" + sliceFrame + " " + Path(c.transform) + " layer=" + LayerMask.LayerToName(c.gameObject.layer) + " vis=" + r.isVisible +
+                              " " + Screen(r.bounds) + " " + Mat(r) + " sort=" + r.sortingLayerName + "/" + r.sortingOrder);
+                    if (++n >= 40) break;
+                }
+            foreach (Camera cam in Camera.allCameras)
+            {
+                RenderTexture t = cam.targetTexture;
+                Debug.Log("RUB_WATCH cam +" + sliceFrame + " " + Path(cam.transform) + " depth=" + cam.depth + " target=" + Tex(t) + " clear=" + cam.clearFlags +
+                          " bg=" + cam.backgroundColor + " mask=" + cam.cullingMask);
+            }
+            if (lastSlice && sliceFrame == 2) AtDump("slice-enemy", LayerMask.NameToLayer("Enemy"));
+            if (lastSlice && sliceFrame == 2 && freezes < 6)
+            {
+                freezes++;
+                Debug.Log("RUB_WATCH slice freeze " + freezes + " f" + Time.frameCount);
+                StartCoroutine(Freeze());
+            }
+            if (sliceFrame >= 20) sliceFrame = -1;
+        }
+
+        System.Collections.IEnumerator Freeze()
+        {
+            float scale = Time.timeScale;
+            Time.timeScale = 0f;
+            yield return new WaitForSecondsRealtime(4f);
+            Time.timeScale = scale;
+            Debug.Log("RUB_WATCH unfreeze f" + Time.frameCount);
+        }
+
+        // The drawing renderers over pixel (atX, atY), or (layer >= 0) every drawing renderer of that layer.
+        static void AtDump(string tag, int layer)
+        {
+            Camera cam = Camera.main;
+            if (cam == null) return;
+            float sx = cam.pixelWidth / 960f, sy = cam.pixelHeight / 544f;
+            int n = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                if (!r.enabled || !r.gameObject.activeInHierarchy) continue;
+                if (layer >= 0)
+                {
+                    if (r.gameObject.layer != layer) continue;
+                }
+                else
+                {
+                    if ((cam.cullingMask & (1 << r.gameObject.layer)) == 0 && !r.isVisible) continue;
+                    Bounds b = r.bounds;
+                    Vector3 lo = cam.WorldToScreenPoint(b.min), hi = cam.WorldToScreenPoint(b.max);
+                    float x = atX * sx, y = cam.pixelHeight - atY * sy;
+                    if (x < Mathf.Min(lo.x, hi.x) || x > Mathf.Max(lo.x, hi.x) || y < Mathf.Min(lo.y, hi.y) || y > Mathf.Max(lo.y, hi.y)) continue;
+                }
+                Material m = r.sharedMaterial;
+                var sr = r as SpriteRenderer;
+                Debug.Log("RUB_WATCH " + tag + " " + Path(r.transform) + " " + r.GetType().Name + " layer=" + LayerMask.LayerToName(r.gameObject.layer) + " vis=" + r.isVisible +
+                          " inMain=" + ((cam.cullingMask & (1 << r.gameObject.layer)) != 0) + " " + Screen(r.bounds) + " " + Mat(r) +
+                          " kw=" + (m == null ? "" : string.Join(",", m.shaderKeywords)) + (sr != null ? " sprite=" + (sr.sprite == null ? "null" : sr.sprite.name + "/" + Tex(sr.sprite.texture)) + " col=" + sr.color : "") +
+                          " sort=" + r.sortingLayerName + "/" + r.sortingOrder);
+                if (++n >= 40) break;
+            }
+            Debug.Log("RUB_WATCH " + tag + ": " + n + " renderers");
+        }
+
+        static void MatsDump()
+        {
+            int n = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                Material m = r.sharedMaterial;
+                if (m == null || !mats.IsMatch(m.name)) continue;
+                string tex = "";
+                foreach (string p in new[] { "_MainTex", "_Tex", "_MaskTex", "_AlphaTex" })
+                    if (m.HasProperty(p)) tex += " " + p + "=" + Tex(m.GetTexture(p));
+                Debug.Log("RUB_WATCH mat " + Path(r.transform) + " en=" + r.enabled + " act=" + r.gameObject.activeInHierarchy + " vis=" + r.isVisible + " layer=" +
+                          LayerMask.LayerToName(r.gameObject.layer) + " " + Mat(r) + tex + " kw=" + string.Join(",", m.shaderKeywords) + " sort=" + r.sortingLayerName + "/" + r.sortingOrder +
+                          " " + Screen(r.bounds));
+                if (++n >= 30) break;
+            }
+            Debug.Log("RUB_WATCH mats: " + n + " renderers match");
+        }
+
+        static object TmpText(Renderer r)
+        {
+            foreach (Component c in r.GetComponents<Component>())
+                if (c != null && c.GetType().Name.IndexOf("TextMeshPro", StringComparison.Ordinal) >= 0) return Get(c, "text");
+            return null;
+        }
+
+        static void UiDump()
+        {
+            if (graphic == null) graphic = Find("UnityEngine.UI.Graphic");
+            int n = 0;
+            if (graphic != null)
+                foreach (UnityEngine.Object o in FindObjectsOfType(graphic))
+                {
+                    var g = (Component)o;
+                    if (!g.gameObject.activeInHierarchy || !((Behaviour)g).enabled) continue;
+                    var canvas = Get(g, "canvas") as Canvas;
+                    if (canvas == null || canvas.renderMode == RenderMode.ScreenSpaceOverlay) continue;
+                    var rt = g.transform as RectTransform;
+                    Vector3[] corners = new Vector3[4];
+                    rt.GetWorldCorners(corners);
+                    var b = new Bounds(corners[0], Vector3.zero);
+                    for (int i = 1; i < 4; i++) b.Encapsulate(corners[i]);
+                    Material m = Get(g, "materialForRendering") as Material;
+                    Texture t = Get(g, "mainTexture") as Texture;
+                    var sprite = Get(g, "sprite") as Sprite;
+                    Debug.Log("RUB_WATCH ui " + g.GetType().Name + " " + Path(g.transform) + " canvas=" + canvas.name + "@" + canvas.renderMode + " " + Screen(b) +
+                              " mat=" + (m == null ? "null" : m.name + "/" + m.shader.name) + " tex=" + Tex(t) +
+                              (sprite != null ? " sprite=" + sprite.name + " rect=" + sprite.rect + " trect=" + sprite.textureRect + " border=" + sprite.border : "") +
+                              " type=" + Get(g, "type") + " color=" + Get(g, "color"));
+                    if (++n >= 60) break;
+                }
+            int k = 0;
+            foreach (Renderer r in FindObjectsOfType<Renderer>())
+            {
+                if (!r.enabled || !r.isVisible) continue;
+                Material m = r.sharedMaterial;
+                if (m == null || m.shader == null || m.shader.name.IndexOf("TextMeshPro", StringComparison.Ordinal) < 0) continue;
+                Debug.Log("RUB_WATCH tmp " + Path(r.transform) + " " + Screen(r.bounds) + " " + Mat(r) + " text='" + TmpText(r) + "'");
+                if (++k >= 30) break;
+            }
+            Debug.Log("RUB_WATCH ui: " + n + " graphics outside overlay canvases, " + k + " TMP renderers");
+        }
+    }
+
+    // [G] PlagueRoot's black blob (rubinite-bugs (3)). The water ripples around the snake and the splashes are particles
+    // on Game/Distortion_NamedGrab, which draws texture * the named grab _PlagueRootGrabTexture, opaque (alpha 1). On
+    // Vita3K that grab comes out black, so every ripple is a black disc and together they make the blob (gone with the
+    // ripples hidden: -rub-hide 'Ripple_DistortionFX@'). Whether the console's grab is black too isn't known yet;
+    // either way the grab is a full-screen copy each frame the ripples draw. With off (PS Vita default) those materials
+    // go onto Sprites/Default with a clear tint: the ripples draw nothing (their distortion is a few pixels' shift of
+    // the water), and no grab happens. Materials are swapped at each scene load and 2 s and 10 s after it (the pools'
+    // splashes share the scene's materials).
+    //   -rub-ripple-grab off|game   (PS Vita default off; game elsewhere)
+    public class RippleGrab : MonoBehaviour
+    {
+        const string ShaderName = "Game/Distortion_NamedGrab";
+        static RippleGrab instance;
+        float[] checks = new float[0];
+        int swapped;
+
+        internal static void Install(string[] args)
+        {
+            string mode = RubFlags.Value(args, "-rub-ripple-grab", "off", "game");
+            Debug.Log("RUB_RIPPLE grab " + mode);
+            if (mode != "off" || instance != null) return;
+            var go = new GameObject("RubRippleGrab");
+            DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideInHierarchy;
+            instance = go.AddComponent<RippleGrab>();
+            UnityEngine.SceneManagement.SceneManager.sceneLoaded += (scene, loadMode) =>
+            {
+                float now = Time.unscaledTime;
+                instance.checks = new[] { now, now + 2f, now + 10f };
+            };
+        }
+
+        void Update()
+        {
+            for (int i = 0; i < checks.Length; i++)
+            {
+                if (checks[i] < 0f || Time.unscaledTime < checks[i]) continue;
+                checks[i] = -1f;
+                Swap();
+            }
+        }
+
+        void Swap()
+        {
+            Shader plain = Shader.Find("Sprites/Default");
+            if (plain == null) return;
+            int n = 0;
+            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+            {
+                if (m == null || m.shader == null || m.shader.name != ShaderName) continue;
+                m.shader = plain;
+                m.SetColor("_Color", new Color(0f, 0f, 0f, 0f));
+                n++;
+            }
+            swapped += n;
+            if (n > 0) Debug.Log("RUB_RIPPLE " + n + " " + ShaderName + " materials onto Sprites/Default, clear (" + swapped + " so far)");
+        }
+    }
+
     public class Bugs : MonoBehaviour
     {
         static bool probe;
@@ -298,6 +1042,9 @@ namespace RubCompat
         public static void Install(string[] args)
         {
             RootMotion.Configure(args);
+            TimelineRoot.Configure(args);
+            BugsWatch.Install(args);
+            RippleGrab.Install(args);
             pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");
             hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");
