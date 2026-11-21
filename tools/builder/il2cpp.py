@@ -350,8 +350,10 @@ class Inputs:
         return out
 
 
-def gather(project=paths.PROJECT):
-    plugins = project_plugins(project)
+def gather(project=paths.PROJECT, swap=None):
+    """The managed inputs. swap: {DLL name: path} taking the places of the project's plugins of those names (a code-only
+    build's new assemblies, tools/console/snapshot_build.py; a test module's, tools/console/testmodule.py)."""
+    plugins = [(swap or {}).get(p.name, p) for p in project_plugins(project)]
     extensions = extension_dlls()
     engine = sorted(ENGINE.glob('*.dll'), key=ordinal_ignore_case)
     known = {p.stem for p in plugins + extensions + engine}
@@ -614,12 +616,16 @@ def check_path_lengths(work=BUILD):
         )
 
 
-def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BUILD):
-    """Build the code module and copy what the code step writes into `out`. Returns a dict of timings."""
+def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BUILD, data_files=None, swap=None):
+    """Build the code module and copy what the code step writes into `out`. Returns a dict of timings.
+    data_files: the number of data files the module's g_PSP2FileCount counts, for a module built before or beside
+    the data (make.py); by default those in `out` now. swap: gather's."""
     times = {}
     start = time.time()
     work = canonical(work)
-    inputs = gather(project)
+    inputs = gather(project, swap)
+    if count is None and data_files is not None:
+        count = data_files + len(inputs.files()) + 1  # file_count's
     if count is None:
         if not data_file_count(out):
             print('warning: no data files under the output folder yet, so g_PSP2FileCount is too low; '
@@ -720,11 +726,24 @@ def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BU
     for rel, src in sources.items():
         dst = out / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.unlink(missing_ok=True)  # a new file, not through a hard link into another build (snapshot_build.py)
         shutil.copy2(src, dst)
+    times.update(compile_times(work / 'il2cpp.log') if not fresh else {})
     times['total'] = time.time() - start
     times['reused'] = fresh
     times['file_count'] = count
     return times
+
+
+def compile_times(log):
+    """The C++ compile and link seconds il2cpp's log gives (the rest of its time is the conversion to C++)."""
+    text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
+    found = {}
+    for key, what in (('compile', 'compilation'), ('link', 'link')):
+        pattern = rf'Total {what} time: (\d+) milliseconds'
+        if m := re.search(pattern, text):
+            found[key] = int(m[1]) / 1000
+    return found
 
 
 def linker_command(inputs, roots, managed, data, xml_dir):
