@@ -18,6 +18,12 @@ using UnityEngine.SceneManagement;
 // trigger action and impulse source, FMOD's EventHandler). It never calls IsTouching or GetContacts.
 //
 // Cuts (each its flag; off until the console has measured them):
+//   -rub-fps game|30|30t|60  The frame rate the PS Vita build holds, whatever the save's frame-rate mode (the game's
+//                            DataSaver.ApplyFrameRateMode sets vSyncCount 1 for VSync, 2 for its HalfVSync, or 0 and a
+//                            targetFrameRate). 30: vSyncCount 2 (the game's HalfVSync, every second vblank); 30t:
+//                            vSyncCount 0 and targetFrameRate 30 (in case the player ignores vSyncCount 2); 60: vSyncCount
+//                            1. Checked every frame, so the game's own apply (options, loads) is undone at once. Logs
+//                            RUB_PERF4 fps lines when it sets them. The first target is a steady 30 in every fight.
 //   -rub-ui-split on|off     Each UGUI graphic dirty on more than -rub-ui-split-share percent (30) of the frames of a 3 s window (an animated HP bar,
 //                            icon or counter) gets a Canvas of its own (a nested canvas, its sorting inherited, and a
 //                            GraphicRaycaster when its root canvas has one), so its rebuilds no longer rebuild its
@@ -60,6 +66,8 @@ namespace RubCompat
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static bool installed, prune, noInterp;
+        static string fpsMode = "game";
+        static int fpsSets;
         internal static bool uiSplit;
         internal static float uiShare = 0.3f;
         static float uiEvery, nextUi = float.MaxValue;
@@ -72,6 +80,8 @@ namespace RubCompat
             if (installed) return;
             installed = true;
             prune = RubFlags.Value(args, "-rub-physics-prune", "off", "off") == "on";
+            fpsMode = RubFlags.Value(args, "-rub-fps", "game", "game");
+            if (fpsMode != "30" && fpsMode != "30t" && fpsMode != "60") fpsMode = "game";
             uiSplit = RubFlags.Value(args, "-rub-ui-split", "off", "off") == "on";
             uiEvery = RubFlags.Number(args, "-rub-ui-dirty", 0f);
             noInterp = RubFlags.Value(args, "-rub-physics-interp", "game", "game") == "off";
@@ -96,7 +106,8 @@ namespace RubCompat
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
-            if (!prune && !noInterp && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
+            if (fpsMode != "game") HoldFrameRate();
+            if (!prune && !noInterp && fpsMode == "game" && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
             if (uiEvery > 0f) nextUi = uiEvery;
             if (physicsEvery > 0f) nextPhysics = physicsEvery;
             if (animEvery > 0f) nextAnim = animEvery;
@@ -135,8 +146,22 @@ namespace RubCompat
 
         static int movedFrame = -1;
 
+        // -rub-fps: put the wanted vSyncCount / targetFrameRate back whenever anything else set them
+        static void HoldFrameRate()
+        {
+            int vsync = fpsMode == "30" ? 2 : fpsMode == "60" ? 1 : 0;
+            int target = fpsMode == "30t" ? 30 : -1;
+            if (QualitySettings.vSyncCount == vsync && Application.targetFrameRate == target) return;
+            int was = QualitySettings.vSyncCount, wasTarget = Application.targetFrameRate;
+            QualitySettings.vSyncCount = vsync;
+            Application.targetFrameRate = target;
+            if (fpsSets++ < 20)
+                Debug.Log("RUB_PERF4 fps " + fpsMode + ": vSyncCount " + was + " -> " + QualitySettings.vSyncCount + ", targetFrameRate " + wasTarget + " -> " + Application.targetFrameRate);
+        }
+
         static void Tick()
         {
+            if (fpsMode != "game") HoldFrameRate();
             float now = Time.realtimeSinceStartup;
             // physics steps this frame (Time.fixedTime moves by a fixed step per step)
             float ft = Time.fixedTime;
