@@ -524,35 +524,77 @@ namespace RubCompat
     }
 
     // Timeline's internal animation playables (2018.3-2019): an offset of the root, motion as deltas, the
-    // root's scale removed. Here each is a pass-through mixer whose inputs weigh 1, an IPlayable (Timeline passes them
+    // root's scale removed. Here each is a pass-through (the offset one 2018.2's own with no offset), an IPlayable (Timeline passes them
     // to PlayableGraph.Connect<U, V>: without the interface IL2CPP throws MethodAccessException on GetHandle). The offsets aren't lost:
     // each offset mixer is registered with compat/Bugs.cs TimelineRoot (rubinite-bugs), which writes the bound
     // Animators' root positions after the animators run, offsets applied (2018.2 has no root motion without an
     // Avatar, so its own offset playable would do nothing for the game's Animators).
     public struct UnityEngine_Animations_AnimationOffsetPlayable : IPlayable
     {
-        readonly AnimationMixerPlayable mixer;
-        UnityEngine_Animations_AnimationOffsetPlayable(AnimationMixerPlayable mixer) { this.mixer = mixer; }
+        readonly Playable node;
+        UnityEngine_Animations_AnimationOffsetPlayable(Playable node) { this.node = node; }
         public static UnityEngine_Animations_AnimationOffsetPlayable Null { get { return default(UnityEngine_Animations_AnimationOffsetPlayable); } }
 
+        // 2018.2's own (internal) AnimationOffsetPlayable with no offset, not a mixer: Timeline's
+        // AnimationOutputWeightProcessor sets the parent's input weight of every AnimationMixerPlayable it finds to that
+        // mixer's weight sum each frame, so a pass-through mixer under each clip held every clip of a track at weight 1
+        // (all of a cutscene track's clips blended at once). A pass-through mixer only if the native one can't be made.
         public static UnityEngine_Animations_AnimationOffsetPlayable Create(PlayableGraph graph, Vector3 position, Quaternion rotation, int inputCount)
         {
-            AnimationMixerPlayable mixer = PassThrough.Create(graph, inputCount);
-            RubCompat.TimelineRoot.Register(graph, mixer.GetHandle(), position, rotation);
-            return new UnityEngine_Animations_AnimationOffsetPlayable(mixer);
+            Playable node = NativeOffset.Create(graph, inputCount);
+            if (!node.IsValid()) node = PassThrough.Create(graph, inputCount);
+            RubCompat.TimelineRoot.Register(graph, node.GetHandle(), position, rotation);
+            return new UnityEngine_Animations_AnimationOffsetPlayable(node);
         }
 
-        public PlayableHandle GetHandle() { return mixer.GetHandle(); }
-        public Vector3 GetPosition() { return RubCompat.TimelineRoot.GetPosition(mixer.GetHandle()); }
-        public void SetPosition(Vector3 value) { RubCompat.TimelineRoot.SetPosition(mixer.GetHandle(), value); }
-        public Quaternion GetRotation() { return RubCompat.TimelineRoot.GetRotation(mixer.GetHandle()); }
-        public void SetRotation(Quaternion value) { RubCompat.TimelineRoot.SetRotation(mixer.GetHandle(), value); }
+        public PlayableHandle GetHandle() { return node.GetHandle(); }
+        public Vector3 GetPosition() { return RubCompat.TimelineRoot.GetPosition(node.GetHandle()); }
+        public void SetPosition(Vector3 value) { RubCompat.TimelineRoot.SetPosition(node.GetHandle(), value); }
+        public Quaternion GetRotation() { return RubCompat.TimelineRoot.GetRotation(node.GetHandle()); }
+        public void SetRotation(Quaternion value) { RubCompat.TimelineRoot.SetRotation(node.GetHandle(), value); }
         public bool Equals(UnityEngine_Animations_AnimationOffsetPlayable other) { return GetHandle() == other.GetHandle(); }
-        public static implicit operator Playable(UnityEngine_Animations_AnimationOffsetPlayable playable) { return playable.mixer; }
+        public static implicit operator Playable(UnityEngine_Animations_AnimationOffsetPlayable playable) { return playable.node; }
 
         public static explicit operator UnityEngine_Animations_AnimationOffsetPlayable(Playable playable)
         {
-            return new UnityEngine_Animations_AnimationOffsetPlayable((AnimationMixerPlayable)playable);
+            return new UnityEngine_Animations_AnimationOffsetPlayable(playable);
+        }
+    }
+
+    // UnityEngine.Animations.AnimationOffsetPlayable.Create(graph, zero, identity, inputCount) by reflection (the type is
+    // internal to UnityEngine.AnimationModule), as a Playable.
+    static class NativeOffset
+    {
+        static bool looked;
+        static MethodInfo create, toPlayable;
+
+        internal static Playable Create(PlayableGraph graph, int inputCount)
+        {
+            try
+            {
+                if (!looked)
+                {
+                    looked = true;
+                    Type type = typeof(AnimationMixerPlayable).Assembly.GetType("UnityEngine.Animations.AnimationOffsetPlayable", false);
+                    if (type != null)
+                    {
+                        create = type.GetMethod("Create", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null,
+                                                new[] { typeof(PlayableGraph), typeof(Vector3), typeof(Quaternion), typeof(int) }, null);
+                        foreach (MethodInfo m in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                            if (m.Name == "op_Implicit" && m.ReturnType == typeof(Playable)) toPlayable = m;
+                    }
+                    Debug.Log("RUB_TLROOT native AnimationOffsetPlayable " + (create != null && toPlayable != null ? "found" : "NOT found: pass-through mixers"));
+                }
+                if (create == null || toPlayable == null) return Playable.Null;
+                object offset = create.Invoke(null, new object[] { graph, Vector3.zero, Quaternion.identity, inputCount });
+                return (Playable)toPlayable.Invoke(null, new[] { offset });
+            }
+            catch (Exception e)
+            {
+                Debug.Log("RUB_TLROOT native AnimationOffsetPlayable failed: " + e.Message);
+                create = null;
+                return Playable.Null;
+            }
         }
     }
 
