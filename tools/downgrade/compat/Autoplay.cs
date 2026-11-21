@@ -473,7 +473,7 @@ namespace RubCompat
                 canMove = gpMovement == null || Equals(gpMovement.Get(gamePlay), true);
                 bool dead = stateName == "Dead";
                 if (dead) canMove = false;
-                if (god && !dead && playerHP < 0.45f * playerMax && playerHP > 0f)
+                if (god && !dead && playerHP < 0.45f * playerMax)  // at or under 0 too: with enableDead off HP goes negative (Witch: -590)
                 {
                     plHP.Set(player, playerMax);
                     events[EvGod]++;
