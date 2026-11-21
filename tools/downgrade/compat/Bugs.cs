@@ -308,7 +308,13 @@ namespace RubCompat
             {
                 bool before = animator.hasRootMotion;
                 string node = avatarMode == "name" ? animator.gameObject.name : "";
-                Avatar avatar = AvatarBuilder.BuildGenericAvatar(animator.gameObject, node);
+                // 2018.2's AvatarBuilder wants the Animator's object as the top of its hierarchy: out of its parent for the build
+                Transform parent = animator.transform.parent;
+                int sibling = animator.transform.GetSiblingIndex();
+                animator.transform.SetParent(null, false);
+                Avatar avatar;
+                try { avatar = AvatarBuilder.BuildGenericAvatar(animator.gameObject, node); }
+                finally { animator.transform.SetParent(parent, false); animator.transform.SetSiblingIndex(sibling); }
                 avatar.name = animator.gameObject.name + "_RubAvatar";
                 AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
                 animator.avatar = avatar;
