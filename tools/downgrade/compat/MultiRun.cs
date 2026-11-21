@@ -180,6 +180,8 @@ namespace RubCompat
                 v => Perf5.SetHide(v), () => Perf5.ReadHide()),
             Switch_("resolution", "the back buffer's size: game or <w>x<h> (Screen.SetResolution; perf5)",
                 v => Perf5.SetResolution(v), () => Perf5.ReadResolution()),
+            Switch_("mask-scale", "the screen masks' size cap (LightingMap or -rub-mask-scale's names): game or a share of the screen (perf5)",
+                v => Perf5.SetMaskScale(v), () => Perf5.ReadMaskScale()),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",
                 v => { int n; if (!Whole(v, out n) || n < 0 || n > 2) return false; QualitySettings.vSyncCount = n; return true; },
                 () => QualitySettings.vSyncCount.ToString(Inv)),

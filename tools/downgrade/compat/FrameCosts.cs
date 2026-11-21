@@ -166,6 +166,7 @@ namespace RubCompat
         public static float MaskScale(float scale, RenderTexture rt)
         {
             if (!installed) Install(ProbeFiles.Args);
+            scale = Perf5.MaskScale(scale, rt);  // perf5: -rub-mask-scale
             if (!halfMasks || rt == null || scale <= 0.5f) return scale;
             int id = rt.GetInstanceID();
             bool half;
