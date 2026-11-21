@@ -1128,18 +1128,32 @@ namespace RubCompat
             Debug.Log("RUB_WATCH " + tag + ": " + n + " renderers");
         }
 
+        static string UvRange(Sprite s)
+        {
+            Vector2[] uv = s.uv;
+            if (uv == null || uv.Length == 0) return "none";
+            Vector2 lo = uv[0], hi = uv[0];
+            foreach (Vector2 u in uv) { lo = Vector2.Min(lo, u); hi = Vector2.Max(hi, u); }
+            return uv.Length + "v " + lo.ToString("F3") + "-" + hi.ToString("F3");
+        }
+
         static void MatsDump()
         {
             int n = 0;
             foreach (Renderer r in FindObjectsOfType<Renderer>())
             {
                 Material m = r.sharedMaterial;
-                if (m == null || !mats.IsMatch(m.name)) continue;
+                var srm = r as SpriteRenderer;
+                Sprite spr = srm != null ? srm.sprite : null;
+                // bugs (4): also by sprite, its texture, or the renderer's path
+                if (m == null || !(mats.IsMatch(m.name) || (spr != null && (mats.IsMatch(spr.name) || (spr.texture != null && mats.IsMatch(spr.texture.name)))) || mats.IsMatch(Path(r.transform)))) continue;
+                if (!r.isVisible) continue;
                 string tex = "";
                 foreach (string p in new[] { "_MainTex", "_Tex", "_MaskTex", "_AlphaTex" })
                     if (m.HasProperty(p)) tex += " " + p + "=" + Tex(m.GetTexture(p));
                 Debug.Log("RUB_WATCH mat " + Path(r.transform) + " en=" + r.enabled + " act=" + r.gameObject.activeInHierarchy + " vis=" + r.isVisible + " layer=" +
                           LayerMask.LayerToName(r.gameObject.layer) + " " + Mat(r) + tex + " kw=" + string.Join(",", m.shaderKeywords) + " sort=" + r.sortingLayerName + "/" + r.sortingOrder +
+                          (spr != null ? " sprite=" + spr.name + " tex=" + Tex(spr.texture) + " rect=" + spr.rect + " trect=" + spr.textureRect + " uv=" + UvRange(spr) + " packed=" + spr.packed + " col=" + srm.color + " draw=" + srm.drawMode + " size=" + srm.size : "") +
                           " " + Screen(r.bounds));
                 if (++n >= 30) break;
             }
