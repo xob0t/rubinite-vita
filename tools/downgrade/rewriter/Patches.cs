@@ -42,6 +42,7 @@ partial class DowngradeAssemblies
                     continue;
                 var start = new VariableDefinition(module.TypeSystem.Int64);
                 method.Body.Variables.Add(start);
+                method.Body.InitLocals = true;
                 string name = coroutine ? type.DeclaringType.Name + "." + type.Name.Substring(1, type.Name.IndexOf('>') - 1) + "()"
                                         : type.Name + "." + method.Name;
                 int id = profiledCount++;  // Prof's index for it, over every assembly the rewriter writes
