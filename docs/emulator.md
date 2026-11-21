@@ -44,6 +44,20 @@ After that, run the installed game by its title ID, `RUBI00001`, on any instance
   - `work/emu/tile.sh prefix 4x3` fetches a contact sheet built on green.
   - `work/emu/fetch.sh /opt/vita3k/out/rub/<prefix>/<file>.png` fetches single frames as JPEG.
 
+## Smoke test
+
+`tools/console/smoke.sh` is the quick gameplay gate: Ghost, Beast, Nestling, Master and PlagueRoot at once, one Vita3K instance each, about 90 s of fight each, PASS or FAIL per scene in about 5 minutes of wall time.
+
+```bash
+bash tools/console/smoke.sh                         # RUBI00008, 90 s, the five scenes, instances 8-15 that are free
+bash tools/console/smoke.sh -a RUBI00008 -s 60 GhostLevel BeastLevel
+```
+
+Each instance runs `-rub-scene <scene> -rub-autoplay monkey -rub-god -rub-smoke <secs>` (`compat/Autoplay.cs`):
+- `monkey` mashes the pad from a seed (stick spans, about half of them toward the fight; attack, dash, Focus, Critical, shoot). It has no fight plan, so it has nothing to stall on, and it dashes and gets slowed down far more often than the fight bot.
+- `-rub-smoke` arms when the fight starts. The arena is the union of the scene's Cinemachine confiner shapes plus 4 units. Every frame it checks the player, the level boss and the game's `EnemyManager` enemies: outside the arena, or (the player only; enemies teleport by design: Ghost to its puppets, Witch, Guardian) moved further in the frame than 60 units/s (`-rub-smoke-speed`) allows for the frame's real (unscaled) time plus 3 units. A body's velocity isn't checked: the game sets its actors' velocity to x 1/timeScale in its hit-stops (`Actor.OnRebindAnimatorVelocity`, with `fixedDeltaTime` scaled alike), so 400+ units/s at timeScale 0.02 is normal there. The first violation, an exception or a `RUB_NRE` gives `RUB_SMOKE FAIL` with the actor, its position, velocity, Animator clips, state, root motion settings, `timeScale` and `deltaTime`, and the game quits. A fight that never starts fails too. `RUB_SMOKE PASS` comes after the fight time.
+- The app needs a code module with the smoke mode. Logs go to `work/smoke/<stamp>/`.
+
 ## Emulator-only problems
 
 - **Case-sensitive paths**: the module symlink above.
