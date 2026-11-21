@@ -19,7 +19,8 @@ using UnityEngine.SceneManagement;
 //       safety cap far beyond the sequence's).
 //       Lines: 'RUB_SCENES load <scene> i=<n>/<count>', 'RUB_SCENES mem <scene> at=load|load+10s|end ...' (free memory,
 //       the managed heap, the loaded textures and meshes: a scene that leaks shows in the next one's numbers; repeat a
-//       scene, A,B,A, and compare its two load+10s lines), 'RUB_FRAMES scene <scene> i=<n> (fight-<s>s|cap-<s>s) frames= ... over33%=' (the
+//       scene, A,B,A, and compare its two load+10s lines); from the second scene on, Resources.UnloadUnusedAssets and a GC as each
+//       scene loads, before its fight (-rub-scenes-clean off: not), 'RUB_FRAMES scene <scene> i=<n> (fight-<s>s|cap-<s>s) frames= ... over33%=' (the
 //       fight frames, the same fields as RUB_FRAMES fight), and 'RUB_SCENES done'.
 //   -rub-ab <change>=<a>/<b>[+<change>=<a>/<b>...] [every] [s]
 //       in-session A/B: from the first fight frame of each scene, alternate set A and set B every s seconds (default 20) in
@@ -252,7 +253,7 @@ namespace RubCompat
         // ---- state ----
         static string[] scenes;          // -rub-scenes, or null
         static float fightSeconds = 120f, capSeconds = 300f, abEvery = 20f, abSettle = 1f;
-        static bool autoplay;
+        static bool autoplay, clean = true;
         static readonly List<Switch> abSwitches = new List<Switch>();
         static readonly List<string[]> abValues = new List<string[]>();  // per switch: { a, b }
         static bool abOn;
@@ -286,6 +287,7 @@ namespace RubCompat
             if (list != null)
             {
                 scenes = list.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                clean = RubFlags.Value(args, "-rub-scenes-clean", "on", "on") != "off";
                 fightSeconds = RubFlags.NumberAt(args, "-rub-scenes", 2, 120f);
                 capSeconds = RubFlags.NumberAt(args, "-rub-scenes", 3, 300f);
                 if (RubFlags.Has(args, "-rub-scene")) Debug.Log("RUB_SCENES -rub-scene given too: both load scenes; leave -rub-scene out");
@@ -360,6 +362,15 @@ namespace RubCompat
                 BeginScene(scene.name);
                 Memory("load");
                 memoryAt = Time.realtimeSinceStartup + 10f;  // and once the load has settled (the old level's unload, the GC)
+                // From the second scene on, what the earlier ones left (Vita3K, 21 Nov: BeastLevel's second load had 26 MB
+                // less LPDDR free and 38 more textures than its first) is unloaded before the fight: -rub-scenes-clean off
+                // leaves it to the game.
+                if (index > 0 && clean)
+                {
+                    Resources.UnloadUnusedAssets();
+                    GC.Collect();
+                    Debug.Log("RUB_SCENES clean " + scene.name + ": UnloadUnusedAssets + GC.Collect");
+                }
             }
             else if (scene.name != current)
             {
