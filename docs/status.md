@@ -25,7 +25,7 @@ On the PS Vita (console runs with Diag's `-rub-heartbeat`):
 - The console's costs differ from a PC's in odd places (`-rub-bench`): an uncontended C# `lock` costs 50 us (IL2CPP 2018.2 inflates and deflates a monitor each time), `GetComponent<T>` 13.5 us, a Stopwatch read 0.8 us, an engine property such as `Transform.position` 0.4 us, and Unity's call into an empty Update 2.4-4.2 us.
 - UniTask's 16 player-loop runners took about 3 ms a frame doing nothing, in their locks; on the PS Vita an idle runner now returns first (`-rub-unitask-idle`).
 - A new game's save (GameData and Flags, with their backups) is written to `ux0:data/Rubinite/Release`.
-- A NullReferenceException on the console names the method it came from: the build's null checks raise it with the address of the call (`RUB_NRE site=...` in its message), which `work/scratch/nre_sites.py` looks up in the build's symbols, since the PS Vita's stack walk gives managed code no stack.
+- A NullReferenceException on the console names the method it came from: the build's null checks raise it with the address of the call (`RUB_NRE site=...` in its message), which `tools/console/nre_sites.py` looks up in the build's symbols, since the PS Vita's stack walk gives managed code no stack.
 
 **Fight load (console).** This table holds the fight numbers: `-rub-autoplay -rub-god` plays each boss for 120 s or more (see [performance.md](performance.md), "Fight load"). Its columns come from the `RUB_FRAMES fight` line: average, p95, p99, worst, and the share of frames that missed 1 or 2 vsyncs. The console runs were requested on 2026-11-21 at 17:26 (`work/autoplay/console-batch.sh`) and have no results yet.
 

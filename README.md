@@ -21,6 +21,7 @@ uv run build.py
 ```
 
 The rest of the docs still describe Huntdown's pipeline in many places; they are being rewritten for Rubinite.
+[docs/worktrees.md](docs/worktrees.md) covers agents working in git worktrees, and the console helper scripts in `tools/console`.
 
 ## License
 

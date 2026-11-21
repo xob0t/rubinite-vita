@@ -1761,6 +1761,14 @@ def main():
         ignored.append(f'--platform windows ({args.stage} is PS Vita only)')
     if ignored:
         parser.error(f'{args.stage} does not take {", ".join(ignored)}')
+    # rubinite-infra: a linked git worktree (tools/worktree.py) shares work/, builds/ and artifacts/ with the main
+    # checkout, so its unmerged tools would write the shared assemblies, project and build (docs/worktrees.md).
+    if (HERE.parents[1] / '.git').is_file() and os.environ.get('RUB_WORKTREE_PIPELINE') != '1':
+        sys.exit(
+            f'pipeline.py {args.stage}: {HERE.parents[1]} is a linked worktree, whose work/ and builds/ are the main '
+            "checkout's. Make a private test module (tools/console/testmodule.py); the build owner runs the "
+            'pipeline from the main checkout after the merge (docs/worktrees.md).'
+        )
     build_switches(args.platform)  # stops on a value a switch doesn't take, before any stage starts
     check_lock(args.stage, args.platform)
     if not args.version.startswith('2018.2.'):
