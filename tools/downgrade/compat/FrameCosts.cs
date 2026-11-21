@@ -48,7 +48,7 @@ using UnityEngine.SceneManagement;
 // it has no item and none waiting (what it would do anyway, without the locks).
 //   -rub-unitask-idle skip|run     skip: the early return (PS Vita default); run: UniTask's own
 //
-// The light mask camera (memperf, an experiment, off by default): every fight's LightMaskCamera draws the lights' masks
+// The light mask camera (memperf): every fight's LightMaskCamera draws the lights' masks
 // into LightingMap each frame, a camera of its own (about 0.7 ms on the console with nothing to draw, Butcher's figure)
 // for a mask that changes only when the lights or the camera move. The game's Switch build drew it every second frame
 // (SwitchLightMaskCameraThrottle, compiled out of the PC build, whose LateUpdate now only turns the camera on). The
@@ -56,7 +56,7 @@ using UnityEngine.SceneManagement;
 // n draws the mask on every nth frame and on each frame the main camera moved or zoomed (no offset to make up for a
 // move: the Switch's shader had one); between, LightingMap keeps the last mask. Lights that flicker or move change at
 // 60/n Hz.
-//   -rub-lightmask-every 1|n       1: every frame (default); n: every nth frame while the main camera is still
+//   -rub-lightmask-every 1|n       n: every nth frame while the main camera is still (PS Vita default 2, elsewhere 1)
 //
 // The console's cost model (memperf): the game's Update scripts take 75 times their Windows time on the console, the
 // engine's own steps 8-23 times. -rub-bench <s> measures, s seconds into the first level after the start (default 20),
@@ -93,6 +93,9 @@ namespace RubCompat
             unityCulls = RubFlags.Value(args, "-rub-cull-sprites", "unity", "game") == "unity";
             animatorCull = RubFlags.Value(args, "-rub-animator-cull", "off", "off") == "on";
             skipIdleUniTask = RubFlags.Value(args, "-rub-unitask-idle", "skip", "run") == "skip";
+            // perf3: 2 on the PS Vita (Beast's fight 28.0 -> 24.5 ms on the console, run111; Vita3K picture the same)
+            lightMaskEvery = Mathf.Max(1, RubFlags.Int(args, "-rub-lightmask-every", RubFlags.Vita ? 2 : 1));
+            if (lightMaskEvery > 1) Debug.Log("RUB_FRAME light mask camera every " + lightMaskEvery + " frames while the main camera is still");
             bool gcScene = RubFlags.Value(args, "-rub-gc-scene", "on", "off") == "on";
             if (RubFlags.Value(args, "-rub-fixed-step") == "60") fixedStep = 1f / 60f;
             float bench = System.Array.IndexOf(args, "-rub-bench") < 0 ? -1 : RubFlags.Number(args, "-rub-bench", 20f);
@@ -183,19 +186,14 @@ namespace RubCompat
 
         // SwitchLightMaskCameraThrottle.LateUpdate's first question (rewriter RouteLightMaskThrottle): true when this
         // decides whether its camera draws this frame (the script's own LateUpdate is skipped), false to let the script be.
-        static int lightMaskEvery = -1, lightMaskSkipped;
+        static int lightMaskEvery, lightMaskSkipped;
         static Vector3 lightMaskPosition;
         static float lightMaskSize;
         static int lightMaskFrame = -1;
 
         public static bool LightMaskThrottled(Camera lightCamera)
         {
-            if (lightMaskEvery < 0)
-            {
-                // perf3: 2 on the PS Vita (Beast's fight 28.0 -> 24.5 ms on the console, run111; Vita3K picture the same)
-                lightMaskEvery = Mathf.Max(1, RubFlags.Int(ProbeFiles.Args, "-rub-lightmask-every", RubFlags.Vita ? 2 : 1));
-                if (lightMaskEvery > 1) Debug.Log("RUB_FRAME light mask camera every " + lightMaskEvery + " frames while the main camera is still");
-            }
+            if (!installed) Install(ProbeFiles.Args);
             if (lightMaskEvery <= 1 || lightCamera == null) return false;
             Camera camera = MainCamera();
             bool moved = true;

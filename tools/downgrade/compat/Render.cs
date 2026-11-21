@@ -1128,8 +1128,6 @@ namespace RubCompat
 
         internal static bool SetHide(string value)
         {
-            foreach (Renderer r in hidden) if (r != null) r.enabled = true;
-            hidden.Clear();
             System.Text.RegularExpressions.Regex next = null;
             if (value != "none" && value != "game")
             {
@@ -1137,6 +1135,8 @@ namespace RubCompat
                 try { next = new System.Text.RegularExpressions.Regex("(" + value.Replace(",", ")|(") + ")"); }
                 catch (System.ArgumentException) { return false; }
             }
+            foreach (Renderer r in hidden) if (r != null) r.enabled = true;
+            hidden.Clear();
             hide = next;
             hideText = value;
             // the same scan in both sets, so the switch itself costs both the same
@@ -1227,7 +1227,7 @@ namespace RubCompat
         {
             float f;
             if (value == "game") f = -1f;
-            else if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f) || f < 0.0625f || f > 1f) return false;
+            else if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f) || !(f >= 0.0625f && f <= 1f)) return false;
             maskScale = f;
             maskScaleText = value;
             return true;
