@@ -872,7 +872,8 @@ def headline(result):
 
 
 def smoke_problems(log: Path):
-    """The fight checks on a Vita3K log (no timing): no NRE, the bot fought, the target in reach, its HP fell."""
+    """The fight checks on a Vita3K log (no timing): no NRE, the bot fought, the target in reach, its HP fell. No game-speed
+    check: Vita3K's 3-10 fps frames pass maximumDeltaTime (0.333 s), which Unity clamps, so its game runs a few % slow."""
     lines = log.read_text(encoding='utf-8', errors='replace').splitlines()
     problems = []
     for name, part in chunks(lines):
@@ -886,10 +887,6 @@ def smoke_problems(log: Path):
             continue
         if q['near_pct'] < 80:
             problems.append(f'{name}: target in reach {q["near_pct"]} %')
-        sp = game_speed(part)
-        problem = sp and speed_problem(f'{name}: game speed', sp['mean'], sp['s'])
-        if problem:
-            problems.append(problem)
         if not (q['hp_min'] < q['hp_start'] or q['bossfloor']):
             problems.append(f'{name}: HP never fell')
     return problems
