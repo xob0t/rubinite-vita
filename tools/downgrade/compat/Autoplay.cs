@@ -623,9 +623,9 @@ namespace RubCompat
             }
         }
 
-        // 'stuck': the fight's HP (the level boss's while it lives, else the target's) unchanged for 20 s.
+        // 'stuck': the fight's HP (the level boss's while it lives, else the target's) and the target's unchanged for 20 s.
         Component stuckObject;
-        float stuckHP, stuckSince, nextStuck;
+        float stuckHP, stuckOther, stuckSince, nextStuck;
 
         void Stuck()
         {
@@ -636,10 +636,12 @@ namespace RubCompat
                 return;
             }
             float hp = F(enHP.Get(watched), 0f);
-            if (watched != stuckObject || Mathf.Abs(hp - stuckHP) > 0.01f)
+            float other = target != null && target != watched ? F(enHP.Get(target), 0f) : 0f;  // a part's HP (PlagueRoot's snakes) counts too
+            if (watched != stuckObject || Mathf.Abs(hp - stuckHP) > 0.01f || Mathf.Abs(other - stuckOther) > 0.01f)
             {
                 stuckObject = watched;
                 stuckHP = hp;
+                stuckOther = other;
                 stuckSince = now;
                 nextStuck = now + 20f;
                 return;
@@ -726,7 +728,7 @@ namespace RubCompat
         static readonly string[] PartLinks = { "user", "king" };
 
         // The boss's parts: live enemies whose user/king is the boss (PlagueRoot's snakes, the king's arms).
-        Component NearestPart(Component of)
+        Component NearestPart(Component of, bool anyway = false)
         {
             Component best = null;
             float bestDistance = float.MaxValue;
@@ -734,7 +736,7 @@ namespace RubCompat
             foreach (UnityEngine.Object o in scanned)
             {
                 var enemy = o as Component;
-                if (enemy == null || enemy == of || !Usable(enemy)) continue;
+                if (enemy == null || enemy == of || !(anyway ? Alive(enemy) : Usable(enemy))) continue;
                 bool part = false;
                 foreach (string link in PartLinks)
                     if (Get(enemy, link) as Component == of) part = true;
@@ -788,13 +790,14 @@ namespace RubCompat
                     var proxy = Get(boss, name) as Component;
                     if (Usable(proxy) && Alive(boss)) return proxy;
                 }
-            if (Alive(boss) && (!Usable(boss) || Array.IndexOf(Indirect, boss.GetType().Name) >= 0))
+            bool indirect = boss != null && Array.IndexOf(Indirect, boss.GetType().Name) >= 0;
+            if (Alive(boss) && (!Usable(boss) || indirect))
             {
                 ScanEnemies();
-                Component part = NearestPart(boss);
+                Component part = NearestPart(boss) ?? (indirect ? NearestPart(boss, true) : null);  // a boss hit only through its parts: them, slow or not
                 if (part != null) return part;
             }
-            if (Usable(boss)) return boss;
+            if (Usable(boss) && !indirect) return boss;
             object manager = lmEnemyManager == null ? null : lmEnemyManager.Get(level);
             var list = manager == null || emEnemies == null ? null : emEnemies.Get(manager) as IList;
             float bestDistance = float.MaxValue;
