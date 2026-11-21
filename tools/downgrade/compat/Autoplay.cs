@@ -1120,6 +1120,11 @@ namespace RubCompat
                     stick = moveDir;
                     break;
                 case Move.Critical:
+                    if (distance > critRange - 0.4f && now - lastDamageAt > 6f)  // guarded: the marks need it in reach
+                    {
+                        stick = toward;
+                        break;
+                    }
                     stick = toTarget * 0.75f;
                     if (!critTapped && Tap(L, EvCrit)) critTapped = true;
                     break;
@@ -1132,7 +1137,11 @@ namespace RubCompat
         {
             Move previous = move;
             double r = rng.NextDouble();
+            // Nothing lands for 6 s (a guard: Nestling's shield takes only a marked Critical, which drives it into the
+            // hurt walls): Focus and Critical in turn until something does.
+            bool guarded = now - lastDamageAt > 6f && !careful;
             if (previous == Move.Aim) move = careful && (targetMarks == 0 || distance > critRange) ? Move.Combo : Move.Critical;  // the marks aiming gave, spent
+            else if (guarded) move = Move.Aim;
             else if (careful) move = targetMarks == 0 && r < 0.45 ? Move.Aim : r < 0.9 ? Move.Combo : Move.Reposition;
             else if (r < 0.55) move = Move.Combo;
             else if (r < 0.72) move = Move.Aim;
@@ -1147,8 +1156,8 @@ namespace RubCompat
                     comboTaps = 3 + rng.Next(3);
                     break;
                 case Move.Aim:
-                    moveEnd = now + Range(0.9f, 1.6f);
-                    aimShot = careful && rng.NextDouble() < 0.5;  // careful: shoots half the time (the shot drops the marks' aim)
+                    moveEnd = now + (guarded ? Range(1.6f, 2.6f) : Range(0.9f, 1.6f));
+                    aimShot = guarded || careful && rng.NextDouble() < 0.5;  // careful: shoots half the time (the shot drops the marks' aim)
                     events[EvAim]++;
                     break;
                 case Move.Reposition:
@@ -1158,7 +1167,7 @@ namespace RubCompat
                     events[EvMove]++;
                     break;
                 case Move.Critical:
-                    moveEnd = now + 0.4f;
+                    moveEnd = now + (guarded ? 0.9f : 0.4f);
                     critTapped = false;
                     break;
             }
