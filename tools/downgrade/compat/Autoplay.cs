@@ -41,10 +41,10 @@ using UnityEngine.SceneManagement;
 // -rub-smoke [secs]       the bounds watchdog (also with monkey; secs: how long the fight runs, default 90). It arms
 //                         when the first fight starts: the arena is the union of the scene's CinemachineConfiner (and
 //                         Confiner2D) shapes plus 4 units (else 40 units around where the player and enemies are).
-//                         Then every frame, the player and every active enemy: outside the arena, or moved further
-//                         in the frame than -rub-smoke-speed (default 60 units/s) allows for its real (unscaled)
-//                         time plus 3 units (12 for enemies, which teleport by design: Ghost to its puppets) is
-//                         'RUB_SMOKE FAIL' with the actor,
+//                         Then every frame, the player, the level boss and the EnemyManager's enemies: outside the
+//                         arena, or (the player only: enemies teleport by design, Ghost to its puppets, Witch,
+//                         Guardian) moved further in the frame than -rub-smoke-speed (default 60 units/s) allows
+//                         for its real (unscaled) time plus 3 units, is 'RUB_SMOKE FAIL' with the actor,
 //                         position, velocity (x 1/timeScale in hit-stops by the game's design), Animator clips and
 //                         state, root motion, timeScale and deltaTime, and the
 //                         app quits. So does an exception or RUB_NRE once armed, and a fight that never starts in
@@ -1575,12 +1575,15 @@ namespace RubCompat
                 actors.Clear();
                 actors.Add(player);
                 if (boss != null) actors.Add(boss);
-                ScanEnemies();
-                foreach (UnityEngine.Object o in scanned)
-                {
-                    var c = o as Component;
-                    if (c != null && !actors.Contains(c)) actors.Add(c);
-                }
+                // the game's own fighters (EnemyManager), not every EnemyCoreBase: Guardian's thrown sword flies off
+                object manager = lmEnemyManager == null || level == null ? null : lmEnemyManager.Get(level);
+                var list = manager == null || emEnemies == null ? null : emEnemies.Get(manager) as IList;
+                if (list != null)
+                    foreach (object o in list)
+                    {
+                        var c = o as Component;
+                        if (c != null && !actors.Contains(c)) actors.Add(c);
+                    }
             }
             // Real time: the game drives its actors' bodies at velocity x 1/timeScale in its hit-stops (Actor.
             // OnRebindAnimatorVelocity; TimeScaleManager scales fixedDeltaTime alike), so they keep their real-time
@@ -1602,10 +1605,10 @@ namespace RubCompat
                 Vector2 vel = body != null ? body.velocity : Vector2.zero;
                 float moved = seen ? ((Vector2)(pos - prev)).magnitude : 0f;
                 string why = null;
-                // enemies teleport by design (Ghost to its puppets): more room for them
-                float allowed = smokeSpeed * Mathf.Min(dt, 0.25f) + (actor == player ? 3f : 12f);
+                // enemies teleport by design (Ghost to its puppets, Witch, Guardian): only the arena for them
+                float allowed = smokeSpeed * Mathf.Min(dt, 0.25f) + 3f;
                 if (!arena.Contains((Vector2)pos)) why = "out of the arena";
-                else if (seen && moved > allowed)
+                else if (actor == player && seen && moved > allowed)
                     why = "moved " + moved.ToString("F1") + " in a frame (" + (moved / Mathf.Max(dt, 0.001f)).ToString("F0") + " units/s real, unscaled dt " + dt.ToString("F3") + ", over " + allowed.ToString("F1") + ")";
                 if (why == null) continue;
                 SmokeEnd(false, why + " " + Describe(actor, pos, seen ? prev : pos, vel));
