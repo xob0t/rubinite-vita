@@ -837,9 +837,11 @@ namespace RubCompat
             internal int frames, over1, over2, over3;
             internal double sum;
             internal float worst;
+            internal readonly GameSpeed.Window speed = new GameSpeed.Window();  // timing: speed= on RUB_FRAMES
 
             internal void Add(float ms)
             {
+                speed.Add();
                 int bin = ms < 100f ? (int)(ms * 10f) : ms < 2000f ? Fine + (int)((ms - 100f) / 10f) : Fine + Coarse;
                 if (bin < 0) bin = 0;
                 bins[bin]++;
@@ -857,6 +859,7 @@ namespace RubCompat
                 frames = over1 = over2 = over3 = 0;
                 sum = 0;
                 worst = 0f;
+                speed.Clear();
             }
 
             // The upper edge of the bin holding the q-th frame (the worst frame for the last bin).
@@ -933,6 +936,7 @@ namespace RubCompat
                 line.Append(" worst=").Append(h.worst.ToString("F1", inv))
                     .Append(" over16%=").Append((100.0 * h.over1 / h.frames).ToString("F1", inv))
                     .Append(" over33%=").Append((100.0 * h.over2 / h.frames).ToString("F1", inv));
+                h.speed.Append(line);
             }
             Debug.Log(line.ToString());
         }

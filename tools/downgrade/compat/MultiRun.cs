@@ -206,9 +206,11 @@ namespace RubCompat
             internal int frames, over1, over2, over3;
             internal double sum;
             internal float worst;
+            internal readonly GameSpeed.Window speed = new GameSpeed.Window();  // timing: speed= on RUB_FRAMES
 
             internal void Add(float ms)
             {
+                speed.Add();
                 int bin = ms < 100f ? (int)(ms * 10f) : ms < 2000f ? Fine + (int)((ms - 100f) / 10f) : Fine + Coarse;
                 bins[Mathf.Max(0, bin)]++;
                 frames++;
@@ -228,6 +230,7 @@ namespace RubCompat
                 over1 += other.over1;
                 over2 += other.over2;
                 over3 += other.over3;
+                speed.Merge(other.speed);
             }
 
             float Percentile(float q)
@@ -254,6 +257,7 @@ namespace RubCompat
                     .Append(" over50=").Append(over3).Append(" worst=").Append(worst.ToString("F1", Inv))
                     .Append(" over16%=").Append((100.0 * over1 / frames).ToString("F1", Inv))
                     .Append(" over33%=").Append((100.0 * over2 / frames).ToString("F1", Inv));
+                speed.Append(line);
             }
         }
 

@@ -13,10 +13,12 @@ using UnityEngine;
 //   uspeed=  the sum of Time.unscaledDeltaTime per process-clock second, all frames (Unity's frame clock)
 //   ts=      the mean time scale, weighted by real time
 //   unity=   Time.realtimeSinceStartup seconds per process-clock second
-//   rtc=     process-clock seconds per real-time-clock second
+//   rtc=     process-clock seconds per real-time-clock second (na where the RTC doesn't move: Vita3K)
 //   steps=   FixedUpdates per game second at time scale 1 (the fixed step's rate: 62.5 at the game's 0.016 s)
 //   clamped= frames whose unscaled delta Unity clamped to maximumDeltaTime (each loses game time)
 //   gtime=   Time.time, utime= Time.unscaledTime (absolute, for comparisons across beats and logs)
+// The RUB_FRAMES lines (Autoplay.cs FrameStats, MultiRun.cs: scene, fight, A/B segments and sets) carry speed= and
+// speedS= of their own frames (Window).
 // Part of RubCompat; see Compat2018.cs.
 namespace RubCompat
 {
@@ -25,8 +27,26 @@ namespace RubCompat
         static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
 
+        // A frame-time window's game and real seconds at time scale 1 (RUB_FRAMES' speed=).
+        internal sealed class Window
+        {
+            internal double game, real;
+
+            internal void Add() { double g, r; Sample(out g, out r); game += g; real += r; }
+            internal void Merge(Window other) { game += other.game; real += other.real; }
+            internal void Clear() { game = real = 0; }
+
+            internal void Append(StringBuilder line)
+            {
+                if (real <= 0) return;
+                line.Append(" speed=").Append((game / real).ToString("F3", Inv)).Append(" speedS=").Append(real.ToString("F1", Inv));
+            }
+        }
+
         static long lastTicks = -1;
         static float lastScale = 1f;
+        static int sampledFrame = -1;
+        static double frameGame, frameReal;
         // the beat's sums
         static double game1, real1, unscaled, real, scaled;
         static int steps1, clampedFrames;
@@ -38,27 +58,45 @@ namespace RubCompat
 
         static double Seconds(long ticks) { return ticks / (double)System.Diagnostics.Stopwatch.Frequency; }
 
+        // This frame's game and process-clock seconds, 0 and 0 unless this frame and the last ran at time scale 1. The first
+        // call in a frame reads the clock (Diag.Update, MultiRun.Update, FrameStats: whichever comes first, every frame).
+        internal static void Sample(out double game, out double realS)
+        {
+            int frame = Time.frameCount;
+            if (frame != sampledFrame)
+            {
+                sampledFrame = frame;
+                long now = clock.ElapsedTicks;
+                if (!begun) Begin(now);
+                float scale = Time.timeScale;
+                frameGame = frameReal = 0;
+                if (lastTicks >= 0)
+                {
+                    double interval = Seconds(now - lastTicks);
+                    real += interval;
+                    unscaled += Time.unscaledDeltaTime;
+                    scaled += interval * scale;
+                    if (scale == 1f && lastScale == 1f)
+                    {
+                        frameReal = interval;
+                        frameGame = Time.deltaTime;
+                        real1 += interval;
+                        game1 += Time.deltaTime;
+                    }
+                    if (Time.unscaledDeltaTime >= Time.maximumDeltaTime - 1e-4f) clampedFrames++;
+                }
+                lastTicks = now;
+                lastScale = scale;
+            }
+            game = frameGame;
+            realS = frameReal;
+        }
+
         // Diag.Update, once a frame.
         public static void Frame()
         {
-            long now = clock.ElapsedTicks;
-            if (!begun) Begin(now);
-            float scale = Time.timeScale;
-            if (lastTicks >= 0)
-            {
-                double interval = Seconds(now - lastTicks);
-                real += interval;
-                unscaled += Time.unscaledDeltaTime;
-                scaled += interval * scale;
-                if (scale == 1f && lastScale == 1f)
-                {
-                    real1 += interval;
-                    game1 += Time.deltaTime;
-                }
-                if (Time.unscaledDeltaTime >= Time.maximumDeltaTime - 1e-4f) clampedFrames++;
-            }
-            lastTicks = now;
-            lastScale = scale;
+            double g, r;
+            Sample(out g, out r);
         }
 
         // Diag.FixedUpdate: the steps at time scale 1.
