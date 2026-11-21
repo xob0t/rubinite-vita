@@ -332,6 +332,9 @@ namespace RubCompat
         // At the PC's 60+ fps a step is a frame and the slow motion's recovery curve spans many frames, so the excess
         // stays small there. Here the root-motion part of the body's velocity is rescaled, in the first FixedUpdate
         // after each write, by (timeScale Actor divided by) / (timeScale of this step): the motion Actor meant.
+        // Only ever down (the slow motion ended): when it begins, the first step's velocity is the clip's at timeScale 1
+        // and Unity's fixed-step loop still has up to 0.016 s of the old step to catch up in 0.0003 s steps; x 50 there
+        // moved Ghost 25 units in a frame (Vita3K, ghost-on.log f3140). The game's own one-step lag there is harmless.
         //   -rub-rm-physics on|off   (default on)
         static bool physicsFix = true;
         static readonly Dictionary<int, float> actorScale = new Dictionary<int, float>();
@@ -395,7 +398,7 @@ namespace RubCompat
                 // Actor's factor: 1 / timeScale, 999.99994 at 0.
                 float meant = p.scale > 0f ? p.scale : 0.001f;
                 float f = meant / now;
-                if (Mathf.Abs(f - 1f) > 0.001f)
+                if (f < 0.999f)  // only down: see below
                 {
                     if (logOver >= 0f && p.animation.magnitude * Mathf.Abs(f - 1f) > logOver && fastLogged < 400)
                     {
