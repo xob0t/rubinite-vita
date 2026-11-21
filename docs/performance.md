@@ -716,6 +716,57 @@ The fight adds 2D physics (idle 0.5-0.7 ms), doubles Update in Nestling and Eyes
 - render's `-rub-grass-share` never ran on the console: Render.cs looked the grass type up in Assembly-CSharp-firstpass, which on the PS Vita is Recovered.Firstpass. Fixed 10:12 (Beast's Update 5.9 -> 5.2 ms on the console).
 - Nestling's burning system is small: 8 particles; its 3 birth sub-emitters' objects are off in the prefab (0 particles); it is the level's only playing particle system. The Windows player never burns (autoplay), so the collapse never showed there; Vita3K doesn't model the GPU's cost, so it shows only a mild slowdown.
 
+## Round 4: the fights' frame under fight load (perf4)
+
+All numbers here come from fights the bot plays (`-rub-autoplay -rub-god`), unless marked otherwise.
+The baseline is the console's fight table on the build of 18:15 (docs/status.md, 'Fight load (console)'), to be re-measured on the 19:49 build with root motion.
+
+### Where a fight's frame goes (console, 18:15 build, the late fight's `-rub-phases`, ms a frame)
+
+| Step | Ghost | Beast | Nestling | EyesTree | PlagueRoot | Hub (walking) |
+| --- | --- | --- | --- | --- | --- | --- |
+| total | 38.1 | 34.4 | 36.0 | 55.1 | 72.0 | 31.5 |
+| FinishFrameRendering | 9.3 | 9.6 | 7.9 | 15.7 | 16.2 | 8.4 |
+| Update scripts | 7.8 | 5.4 | 7.0 | 9.6 | 12.1 | 6.0 |
+| Physics2DFixedUpdate | 2.4 | 2.7 | 3.7 | 6.6 | 16.0 | 3.2 |
+| Director animation (Begin + End) | 4.7 | 3.4 | 6.0 | 7.8 | 7.7 | 1.6 |
+| LateUpdate scripts | 2.4 | 2.6 | 2.7 | 3.3 | 3.0 | 2.6 |
+| PlayerUpdateCanvases | 3.1 | 3.4 | 2.1 | 2.5 | 2.5 | 2.1 |
+| UpdateAllRenderers + RectTransform | 2.7 | 2.3 | 2.2 | 2.8 | 3.6 | 2.4 |
+
+PlagueRoot's Physics2D isn't steady: it swings between 7 and 31 ms a frame with the boss's cycle, while FixedUpdate scripts run about 4 times a frame (1.2 ms).
+
+### The physics world is small; the step count is what costs
+
+On Windows (`-rub-physics-report`, PlagueRoot under the bot) the fight has 1 dynamic body (the player), 21-27 kinematic ones (PlagueRoot's segments, all interpolated), 14-60 active colliders (the segments' 22 circles and 21 boxes come and go as it dives), 20-97 trigger contacts and no solid ones.
+The game's hit tests don't need contacts: `Collider2D.Overlap` with a layer mask (ColliderTrigger, BloodMist, GrabAttackCollider, InhalationArea, ApostleNode.Attack2), and Raycast, CircleCast and BoxCast with masks. Only six game scripts and OnColliderListener get trigger or collision messages, and nothing calls IsTouching or GetContacts.
+So a step's cost on the console (2-7 ms in PlagueRoot) is per-step overhead, not contacts, and the levels' fixed step multiplies it: 0.016 s, so a 40-70 ms frame runs 2.5-4.4 steps, which makes the frame longer, and so on.
+On the throttled Windows player the same spiral reaches 7 or more steps a frame.
+
+### Flags (compat/Perf4.cs, rewriter/Perf4.cs, compat/FrameCosts.cs)
+
+| Flag | What | PS Vita default |
+| --- | --- | --- |
+| `-rub-fixed-step game\|60\|<hz>\|auto` | TimeScaleManager's step (FrameCosts, rewriter RouteFixedStep). auto: the frame time's moving average (1/8 of each new frame), between 0.016 s and 1/30 s, so a slow fight runs about one step a frame and the game's time keeps pace; at 60 fps it is the game's 0.016 s | game, until measured |
+| (rewriter ScaleStepCounters) | the windows the game counts in steps keep their game time at any step: DashAction's perfectDashFrameCount, AimingAction's exit and enter counts, BeastThrowRock's hitPlayerFrame, GrabProjectile's checkingFrame, HighSpeedTrigger's and PerfectDodgeAction's frame counters (`+1` becomes `+FrameCosts.StepTicks()`, the step in 0.016 s units with the fraction carried over), and the 4-step WaitForFixedUpdate loops in PlayerCore.CheckHurtPerfectDodgeTime and GrabAttackCollider. 1 at the game's step: no change unless the step changes | always (no effect at the game's step) |
+| `-rub-physics-prune on\|off` | the layer collision matrix cut to the pairs anything uses: solid against a dynamic (or full-kinematic) solid, or a side with a trigger/collision message receiver or an effector; looked at over every collider in memory 1 s and 4 s after a load, then every 10 s; a pair once needed is put back | off, until measured |
+| `-rub-physics-iter v,p` | Physics2D velocity and position iterations (the game's 8,3) | game |
+| `-rub-physics-mt-jobs n` | with `-rub-physics-mt on`: the job options' per-job counts, so a small world reaches both workers | game |
+| `-rub-ui-split on\|off`, `-rub-ui-split-share <pct>` | each UGUI graphic dirty on more than pct (30) percent of the frames of a 3 s window gets a nested Canvas (one draw call more), so its rebuild doesn't rebuild its root canvas's batch | off, until measured |
+| `-rub-physics-report <s>` (probe) | steps per frame, bodies, colliders, contacts by layer pair and object, colliders rebuilt in a frame (static ones that moved, a body's that moved against it) | |
+| `-rub-ui-dirty <s>` (probe) | UGUI's graphic and layout rebuild queues each frame, by root canvas and element (`(anim)`: under an enabled Animator) | |
+| `-rub-animators <s>` (probe) | enabled Animators (visible, culling and update modes, by controller) and playing PlayableDirectors | |
+
+### What the UI rebuilds in a fight (Windows, `-rub-ui-dirty`, Beast under the bot)
+
+BossUI's damage trail (`Value_Mask/Value_After`) is dirty on 31-60 % of the frames, its animated frame pieces (`Dec_Frame_L/R`) on 21-39 %, its HP value on 13-25 %; eight bars on the root canvas `Canvas` on 59-65 %; PlayerUI's trail on 12 %.
+Every one of them sits under an enabled Animator, and a dirty graphic makes its whole root canvas rebuild its batch.
+In the cutscene before the fight nothing is dirty.
+
+### Console requests
+
+perf4's 20:08 CONSOLE REQUEST (work/perf4/batch-p4.sh, the module work/perf4/out over the 19:49 data): each fight with `-rub-fixed-step auto`, then with pruning and the UI split, PlagueRoot also with `-rub-physics-iter 4,2` and the three probes.
+
 ## Threads
 
 What runs beside the main thread on the PS Vita, and what could move off it.
