@@ -149,6 +149,7 @@ partial class DowngradeAssemblies
         new Pass("locks", Scope.All, CheaperJoysticks),
         new Pass("input", Scope.All, VitaPadDevice),  // input (rewriter/Input.cs): the PS Vita pad as a native InControl device
         new Pass("input", Scope.Game, NoKeyboardMode),  // input: no keyboard/mouse mode on the PS Vita
+        new Pass("autoplay", Scope.All, AutoplayPad),  // rubinite-autoplay (rewriter/Autoplay.cs): the bot presses the native pad
     };
 
     // Sites changed per rule (a pass, a row of a rule table, a game type a pass looks for),

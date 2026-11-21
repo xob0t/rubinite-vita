@@ -382,6 +382,8 @@ COMPAT_SOURCES = [
             'Threads',
             # perf3: the fights' frame, round 3 (-rub-fire, -rub-grass-merge, -rub-blend-check-every, probes; docs/performance.md).
             'Perf3',
+            # rubinite-autoplay: -rub-autoplay (a scripted fight on the native pad), -rub-god, frame-time percentiles.
+            'Autoplay',
         )
     ),
 ]
@@ -406,7 +408,7 @@ COMPAT_MODULES = [
 ]
 REWRITER_SOURCES = [
     HERE / 'DowngradeAssemblies.cs',
-    *(HERE / 'rewriter' / f'{name}.cs' for name in ('Redirect', 'Runtime', 'Patches', 'Stack', 'Perf', 'GenericFields', 'Fonts', 'Locks', 'MainMem', 'Input', 'Perf3')),
+    *(HERE / 'rewriter' / f'{name}.cs' for name in ('Redirect', 'Runtime', 'Patches', 'Stack', 'Perf', 'GenericFields', 'Fonts', 'Locks', 'MainMem', 'Input', 'Perf3', 'Autoplay')),
 ]
 # Every .cs file in these folders belongs to one of the lists.
 PART_FOLDERS = {HERE / 'compat': COMPAT_SOURCES, HERE / 'rewriter': REWRITER_SOURCES}

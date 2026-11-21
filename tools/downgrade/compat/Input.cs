@@ -26,7 +26,9 @@ namespace RubCompat
                 if (!installed)
                 {
                     installed = true;
-                    native = RubFlags.Vita && RubFlags.Value(ProbeFiles.Args, "-rub-pad", "native", "game") == "native";
+                    // rubinite-autoplay: with -rub-autoplay the native device on every player (the bot presses it)
+                    native = (RubFlags.Vita || Autoplay.Requested) && RubFlags.Value(ProbeFiles.Args, "-rub-pad", "native", "native") == "native";
+                    if (Autoplay.Requested && !RubFlags.Vita) Debug.Log("RUB_PAD " + (native ? "native" : "game") + " (-rub-autoplay)");
                     if (RubFlags.Vita)
                         Debug.Log("RUB_PAD " + (native ? "native (RubVitaInputDevice, no keyboard/mouse mode)" : "game (Unity joysticks, keyboard mode on mouse moves)"));
                     // -rub-autosim2d: a test stand-in until the project's Physics2DSettings has m_AutoSimulation 1 (input 07:58).

@@ -97,6 +97,7 @@ namespace RubCompat
             Guard("Render", Render.Install);  // render: -rub-static-sprites, -rub-grass-share, -rub-layout-filter, -rub-dark-fold, -rub-render-census (Render.cs)
             Guard("Threads", Threads.Install);  // render: -rub-threads, -rub-physics-mt (Threads.cs)
             Guard("Perf3", Perf3.Install);  // perf3: -rub-fire, -rub-grass-merge, -rub-hide, probes (Perf3.cs)
+            Guard("Autoplay", Autoplay.Install);  // rubinite-autoplay: -rub-autoplay, -rub-god (Autoplay.cs)
             // -rub-load-priority low|belownormal|normal|high: the main thread's time per frame for finishing
             // asynchronous loads (Application.backgroundLoadingPriority; an experiment, the game's own unless given).
             Guard("LoadPriority", a =>
@@ -268,6 +269,7 @@ namespace RubCompat
             frames++;
             frameSum += delta;
             if (delta > worst) worst = delta;
+            FrameStats.Add(delta);  // rubinite-autoplay: frame-time histograms (Autoplay.cs)
             if (heartbeat > 0f && now - lastBeat >= heartbeat) Beat(now);
             if (shotsEvery > 0f && shotsPrefix != null && now - started >= shotsAfter && now - lastShots >= shotsEvery)
             {
@@ -301,6 +303,7 @@ namespace RubCompat
             if (quitAfter >= 0f && now - started >= quitAfter)
             {
                 Debug.Log("RUB_DIAG quitting");
+                FrameStats.Final("quit-after");  // rubinite-autoplay: RUB_FRAMES run/fight totals
                 Application.Quit();
             }
         }
@@ -615,6 +618,7 @@ namespace RubCompat
             line.Append(" fps=").Append((frames / (now - lastBeat)).ToString("F1", Inv));
             line.Append(" ms=").Append((frameSum / Math.Max(frames, 1)).ToString("F2", Inv));
             line.Append(" worst=").Append(worst.ToString("F1", Inv));
+            FrameStats.Beat(line);  // rubinite-autoplay: p50/p95/p99, over16/33/50 of this window (Autoplay.cs)
             line.Append(" cover=").Append(cover.ToString("F2", Inv));
             line.Append(" gc=").Append(gc - collections);
             line.Append(" heapMB=").Append((GC.GetTotalMemory(false) / 1048576.0).ToString("F1", Inv));

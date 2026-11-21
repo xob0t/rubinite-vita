@@ -27,7 +27,20 @@ On the PS Vita (console runs with Diag's `-rub-heartbeat`):
 - A new game's save (GameData and Flags, with their backups) is written to `ux0:data/Rubinite/Release`.
 - A NullReferenceException on the console names the method it came from: the build's null checks raise it with the address of the call (`RUB_NRE site=...` in its message), which `work/scratch/nre_sites.py` looks up in the build's symbols, since the PS Vita's stack walk gives managed code no stack.
 
-**Idle, no input.** None of these is a fight number: the player stands (no pad input), so most of them show the boss's opening or the player dying, not a fight played. Fight numbers come from a scripted fight bot (`-rub-autoplay`, in progress). Measured on the console (`-rub-mute -rub-heartbeat 5 -rub-phases`, steady state after the load; ms a frame by `-rub-phases` step) with the builds of 2026-11-21 08:39 and 10:24 (Beast, EyesTree, Witch, Master and the title: 10:24), the first with 2D physics stepping and the game's execution orders; in brackets the build of 04:26 (no physics, before the lock, joystick and main memory changes):
+**Fight load (console).** This table holds the fight numbers: `-rub-autoplay -rub-god` plays each boss for 120 s or more (see [performance.md](performance.md), "Fight load"). Its columns come from the `RUB_FRAMES fight` line: average, p95, p99, worst, and the share of frames that missed 1 or 2 vsyncs. The console runs were requested on 2026-11-21 at 17:26 (`work/autoplay/console-batch.sh`) and have no results yet.
+
+| Scene (fight, bot playing) | fps | ms | p95 ms | p99 ms | worst ms | frames over 16.7 / 33.4 ms | boss HP over the run |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| GhostLevel | | | | | | | |
+| BeastLevel | | | | | | | |
+| NestlingLevel | | | | | | | |
+| EyesTreeLevel | | | | | | | |
+| PlagueRootLevel | | | | | | | |
+| NamelessChurch (hub, walking) | | | | | | | |
+
+On Vita3K the bot reaches and fights every one of these bosses, and the boss's HP falls: Ghost 360 to 288, Beast 200 to 47 (then held by `-rub-god`), Nestling 400 to 270, EyesTree 400 to 196, and PlagueRoot's body 105 to 63. The emulator's timings don't compare with the console's.
+
+**Idle, no input.** None of these is a fight number: the player stands (no pad input), so most of them show the boss's opening or the player dying, not a fight played. Fight numbers come from the scripted fight bot (`-rub-autoplay`, the table above). Measured on the console (`-rub-mute -rub-heartbeat 5 -rub-phases`, steady state after the load; ms a frame by `-rub-phases` step) with the builds of 2026-11-21 08:39 and 10:24 (Beast, EyesTree, Witch, Master and the title: 10:24), the first with 2D physics stepping and the game's execution orders; in brackets the build of 04:26 (no physics, before the lock, joystick and main memory changes):
 
 | Scene (idle, no input) | fps | ms | worst frame ms, median / max of 5 s beats | Update scripts | FinishFrameRendering | LateUpdate scripts | Free LPDDR / CDRAM MB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
