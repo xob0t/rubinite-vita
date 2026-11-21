@@ -158,13 +158,14 @@ def switches():
 
 
 def pairs(flags):
-    """A flag list as (flag, value or None) pairs."""
+    """A flag list as (flag, first value or None) pairs; a flag's later words (-rub-textures 12 all) go with it."""
     out, i = [], 0
     while i < len(flags):
-        flag = flags[i]
-        value = flags[i + 1] if i + 1 < len(flags) and not flags[i + 1].startswith('-rub-') and flag not in NO_VALUE else None
-        out.append((flag, value))
-        i += 2 if value is not None else 1
+        flag, j = flags[i], i + 1
+        while flag not in NO_VALUE and j < len(flags) and not flags[j].startswith('-rub-'):
+            j += 1
+        out.append((flag, flags[i + 1] if j > i + 1 else None))
+        i = j
     return out
 
 
