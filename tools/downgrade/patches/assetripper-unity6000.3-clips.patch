@@ -1,0 +1,62 @@
+diff --git a/Source/AssetRipper.Processing/AnimationClips/AnimationClipConverter.cs b/Source/AssetRipper.Processing/AnimationClips/AnimationClipConverter.cs
+index 89c78f63..61405ca0 100644
+--- a/Source/AssetRipper.Processing/AnimationClips/AnimationClipConverter.cs
++++ b/Source/AssetRipper.Processing/AnimationClips/AnimationClipConverter.cs
+@@ -50,6 +50,13 @@ public readonly partial struct AnimationClipConverter
+ 		converter.ProcessInner();
+ 	}
+ 
++	public static string Describe(IAnimationClip clip)
++	{
++		var c = clip.MuscleClip_C74!.Clip.Data;
++		var sc = c.StreamedClip;
++		return $"u32={sc.Has_CurveCount_UInt32()} u32v={(sc.Has_CurveCount_UInt32() ? sc.CurveCount_UInt32 : 0)} u16={sc.CurveCount_UInt16} disc={sc.DiscreteCurveCount} dense={c.DenseClip.CurveCount} const={c.ConstantClip.Data.Count} bindings={clip.ClipBindingConstant_C74!.GenericBindings.Count}";
++	}
++
+ 	private void ProcessInner()
+ 	{
+ 		if (m_clip.Has_ClipBindingConstant_C74())
+@@ -62,6 +69,16 @@ public readonly partial struct AnimationClipConverter
+ 			ProcessStreams(streamedFrames);
+ 
+ 			int streamedCurveCount = clip.StreamedClip.CurveCount();
++			// rubinite-vita: Unity 6000.3 counts the streamed clip's discrete (PPtr) curves in a field of its own
++			// (discreteCurveCount) that AssetRipper's type for it doesn't read, so curveCount alone leaves them out and
++			// the dense and constant curves are matched to the wrong bindings. The bindings' curve slots, less the dense
++			// and constant curves, are the streamed ones.
++			int constantCurveCount = clip.Has_ConstantClip() ? clip.ConstantClip.Data.Count : 0;
++			int fromBindings = m_bindingsCache.Count - (int)clip.DenseClip.CurveCount - constantCurveCount;
++			if (fromBindings > streamedCurveCount)
++			{
++				streamedCurveCount = fromBindings;
++			}
+ 			ProcessDenses(clip.DenseClip, streamedCurveCount);
+ 
+ 			if (clip.Has_ConstantClip())
+diff --git a/Source/AssetRipper.Processing/Editor/EditorFormatProcessor.cs b/Source/AssetRipper.Processing/Editor/EditorFormatProcessor.cs
+index 956c318d..ad57fb56 100644
+--- a/Source/AssetRipper.Processing/Editor/EditorFormatProcessor.cs
++++ b/Source/AssetRipper.Processing/Editor/EditorFormatProcessor.cs
+@@ -1,3 +1,4 @@
++using System;
+ using AssetRipper.Assets;
+ using AssetRipper.Assets.Bundles;
+ using AssetRipper.Assets.Collections;
+@@ -113,7 +114,16 @@ public class EditorFormatProcessor : IAssetProcessor
+ 				spriteAtlas.ConvertToEditorFormat();
+ 				break;
+ 			case IAnimationClip animationClip:
+-				AnimationClipConverter.Process(animationClip, checksumCache!.Value);
++				try
++				{
++					AnimationClipConverter.Process(animationClip, checksumCache!.Value);
++				}
++				catch (Exception ex)
++				{
++					// rubinite-vita: one clip the converter can't read (Unity 6000.3) shouldn't stop the export.
++					AssetRipper.Import.Logging.Logger.Error(AssetRipper.Import.Logging.LogCategory.Processing,
++						$"RUB_CLIP_FAILED '{animationClip.Name}' in {animationClip.Collection.Name} path {animationClip.PathID}: {ex.GetType().Name}: {ex.Message} :: {ex.StackTrace?.Replace(Environment.NewLine, " | ")} :: " + AssetRipper.Processing.AnimationClips.AnimationClipConverter.Describe(animationClip));
++				}
+ 				break;
+ 			case INavMeshSettings navMeshSettings:
+ 				navMeshSettings.ConvertToEditorFormat();
