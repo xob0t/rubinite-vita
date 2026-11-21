@@ -200,6 +200,8 @@ The builder's `build` makes the code module on a thread while it writes the data
 The one value the module takes from the data is `g_PSP2FileCount`, the number of data files.
 The thread takes the number the folder's last build recorded, and the module is built again if the data ends up with another number.
 `tools/builder/make.py --serial` builds them one after the other.
+A full `build` also removes the data files an older build left in the folder and this one didn't write, such as an old stream file or a class library's resources from an older module, so a reused folder ends up like a new one.
+The builder resolves the junctions in its work and project paths, and IL2CPP gets canonical paths too, because the shader-program, UI-sprite and C++ object caches key on them: a worktree or snapshot then shares the main checkout's caches instead of compiling everything again.
 
 ### Snapshot builds
 
