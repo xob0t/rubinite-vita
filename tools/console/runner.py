@@ -259,7 +259,7 @@ def validate(request, path=None):
             if not multirun:
                 p.append(r + 'ab needs MultiRun (-rub-ab) in the module: build it from wt/infra2 or later')
             for part in spec.split('+'):
-                m = re.fullmatch(r'([a-z0-9-]+)=([A-Za-z0-9.,]+)/([A-Za-z0-9.,]+)', part)
+                m = re.fullmatch(r'([a-z0-9-]+)=([A-Za-z0-9.,_^@:]+)/([A-Za-z0-9.,_^@:]+)', part)  # perf5: _^@: for hide's keys
                 if not m:
                     p.append(r + f'ab switch {part!r}: <change>=<a>/<b>[+...]')
                 elif m.group(1) not in switches():

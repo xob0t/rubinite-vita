@@ -795,6 +795,45 @@ Unity's API is the main thread's only, for the game's scripts as for RubCompat, 
 - The rendering's main-thread part (culling, sorting, command building): the project has no graphics jobs for the PS Vita (`m_BuildTargetGraphicsJobs: []`) and the render thread already takes the GPU submission; fewer renderers is the lever (above).
 - Game code that only computes (no Unity calls) could run on a worker thread, but the game's per-frame work is engine calls (OverlapCollider, transforms, GetComponent), so there is little of it.
 
+## Round 5: the GPU side (perf5)
+
+The GPU and rendering half of the fights' frame (perf5, 2026-11-21/22; perf4 has the CPU half).
+The question for each fight is how much of its frame waits on the GPU, and which layers the GPU spends it on.
+
+### What the GPU has to draw
+
+`cover=` (Diag's heartbeat) is the screens of fill the visible renderers' rectangles add up to, clipped to the screen; RUB_COVER lists the largest by key, `Name@SortingLayer/Shader`.
+Vita3K, instance 9, the 19:49 data, the bot fighting (`-rub-autoplay -rub-god`), `-rub-visible-top -rub-render-census 20`; logs work/perf5/emu/census-*/ and w1 (Witch).
+The light masks count at the screen's size, though LightMaskCamera draws them into LightingMap at a quarter of it.
+
+| Fight | cover, screens | Main camera renderers | The largest layers (screens) |
+| --- | --- | --- | --- |
+| EyesTreeLevel | 30-40 | 278 (114 2DxFX) | light_mask 4.6, HugeFadeCircle 2.2, SpriteMask `light_` 2.0, LightMask 1.6, DoodleDraw `Note` 1.4, MergedLight (Overlay2xMultiply) 1.3, RoarDistortion 1.1, additive smoke 1.9, five full-screen background layers (Sky, Later, Shadow, Mid, Front) |
+| PlagueRootLevel | 15-21 | 126 | light_mask 3.4-3.8, Ripple Distortion_NamedGrab 1-1.4, poisonWater (PoisonGroundShader) 1, ShadowInWater 1 + 1, AllIn1 Underwater/Darken/Platform 2-3, GlobalLight 1, SpriteMask Mask_Outside/Inside 1.5 |
+| BeastLevel | 11-19 | 107 (50 2DxFX) | light_mask 2.6, static trunks 1.9, light_fade 1, ground 1 |
+| WitchLevel | 8-15 | 91 | Light 1.3, EnvironmentFX particles 1, backgrounds 3; no WaterReflection on screen in the fight (its 42 renderers are elsewhere in the level) |
+| NestlingLevel | 17-27 | 66 | light masks into LightingMap 7.6 (LightMask 3.2, ForegroundLightMask 1.9, static 2.4), Light glows 2.3 + the static candle glows' mesh, GlobalLight 1, Magma (2DxFX Liquid) 1, Sketch 1, two foregrounds 1.9, baked-fire candles 0.9 |
+| MasterLevel | 16-30 | 61 | SpriteMasks (stencil) 5.4 (Mask 3.2, StrikeFXMask 1.3, Mask 1.0), particle layers 2, Black 1, floor/water layers 3-4 |
+| GhostLevel | 3-14 | 70 | cloud particles 1, Distortion 0.5, baked fire 0.4 |
+
+A static sprite mesh (`RubStatic_*`) counts at most one screen however much its sprites overlap, so Nestling's candle glows (211 sprites, 4.1 screens at full size by the render agent's count) show as 1.
+
+PlagueRoot's PoisonGroundMaskCamera and ShadowInPlatformMaskCamera drew 0 renderers in every census of the fight, yet each clears and stores a screen-size target every frame: perf4's `-rub-mask-throttle` (the game's PlagueRootMaskCameraThrottle) is the cut, to be measured.
+The shader graphs left on screen in the fights are cheap per pixel (ShadowInWater and PoisonGround read two textures each); after perf3's fire and caustics the cost is the number of full-screen layers, not one dear shader.
+
+### Probes and switches (Render.cs: Perf5)
+
+| Flag | What | Default |
+| --- | --- | --- |
+| `-rub-ab hide=none/<keys>` | MultiRun switch: set B turns off the renderers whose Perf3 key matches any of the comma-separated regexes (write `.` for the key's `/`), set A turns them back on, in the same fight. Only the renderers there at the switch; each switch scans in both sets alike. One `-rub-scenes` run can price one layer per scene. Logs `RUB_PERF5 hide <keys>: <n> of <m> renderers off ...` | probe |
+| `-rub-resolution <w>x<h>\|game`, `-rub-ab resolution=game/720x408` | The back buffer's size through `Screen.SetResolution`: the PS Vita's display scales a smaller frame buffer to the screen, and every layer costs (w*h)/(960*544) of its fill. A picture trade-off, measured first. | game |
+| `-rub-static-bake on [scale]` | Experiment: static `Sprites/Default` groups of the static sprite meshes whose sprites cover their 256-texel tiles 2x or more are drawn once into those tiles and shown as one quad each (premultiplied). On Windows the candle glows cover only 1.4x their tiles, so no group qualifies: off. | off |
+
+### Console requests
+
+- work/perf5/req/2340-perf5-gpu-split.json: GPU 222 against 166 MHz in the same fight (A B B A, 20 s) in all six fights, on builds/.
+- work/perf5/req/2350-perf5-layers.json: in EyesTree, PlagueRoot and Nestling, the back buffer at 720x408, the big single layers, the light masks, the SpriteMasks and the whole Background sorting layer, each priced with `hide`.
+
 ## What to try next, in order
 
 Ranked by what the counts above and the earlier ports' costs suggest, each to be kept only if the console shows it saves time.
