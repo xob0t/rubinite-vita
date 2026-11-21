@@ -79,8 +79,10 @@ PROBE_BASE = ['-rub-mute', '-rub-heartbeat', '5']
 # Each flag's line that shows it engaged, from what the flag is given (None: the value doesn't matter). A timing run's
 # flag without one needs the request's own "engaged" regex.
 ENGAGED = {
-    '-rub-gpu-mhz': lambda v: rf'CLOCK (start|reset|change): GPU .*target {v}\b' if v != '0' else None,
-    '-rub-cpu-mhz': lambda v: rf'CLOCK .*ARM .*target {v}\b' if v != '0' else None,
+    # the clock as it is after the set ('GPU 166 MHz, target 166', 'GPU 222 -> 166 MHz'), not the target: on Vita3K
+    # the clocks stay ('GPU 222 -> 222 MHz (target 166)')
+    '-rub-gpu-mhz': lambda v: rf'CLOCK \w+: GPU (\d+ -> )?{v} MHz' if v != '0' else None,
+    '-rub-cpu-mhz': lambda v: rf'CLOCK \w+: ARM (\d+ -> )?{v} MHz' if v != '0' else None,
     '-rub-max-step': lambda v: r'RUB_PERF3 maximum delta time',
     '-rub-fixed-step': lambda v: r'RUB_FRAME camera\.main .*fixed step ' + (
         'auto' if v == 'auto' else '0.0160' if v == 'game' else f'{1 / float(v):.4f}' if re.fullmatch(r'[\d.]+', v) else v),
