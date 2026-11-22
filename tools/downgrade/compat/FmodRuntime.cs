@@ -36,7 +36,7 @@ using UnityEngine.SceneManagement;
 // -rub-fmod-log logs each voice as it starts and every five seconds the runtime's cost (RUB_FMOD lines);
 // -rub-fmod-cost only the cost.
 // Probes for the Ghost console crash (bugs (5)), both off unless given: -rub-fmod-silent loads the clips as usual but
-// starts no voice; -rub-fmod-noload loads no clip either (no sound at all).
+// starts no voice; -rub-fmod-noload loads no clip either (no sound at all); -rub-fmod-nostreams loads no streamed clip.
 // -rub-fmod-ready: a voice of an in-memory clip starts only once the clip's audio data is Loaded (the Ghost crash
 // came the frame the bow puppet's event started voices, several mid-clip, on clips loaded that same frame).
 // -rub-fmod-stream-gap <s>: for 3D events (never music): an instance started within s seconds of the event's previous
@@ -328,6 +328,8 @@ namespace RubCompat
             if (WaitLoaded) Debug.Log("RUB_FMOD ready: in-memory voices wait for their clip's data");
             if (StreamGap > 0f) Debug.Log("RUB_FMOD stream gap " + StreamGap.ToString(System.Globalization.CultureInfo.InvariantCulture) + " s");
             NoLoad = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-noload");
+            NoStreams = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-nostreams");
+            if (NoStreams) Debug.Log("RUB_FMOD probe: no streamed clips");
             if (Silent || NoLoad) Debug.Log("RUB_FMOD probe: " + (NoLoad ? "no clip loads, no voices" : "clips load, no voices"));
             LogCost = LogVoices || RubFlags.Has(ProbeFiles.Args, "-rub-fmod-cost");
             BuildPool();
@@ -431,7 +433,7 @@ namespace RubCompat
         {
             if (clips[index] == null)
             {
-                if (NoLoad) return null;
+                if (NoLoad || NoStreams && Data.clips[index].stream) return null;
                 clips[index] = LoadTimer.Load<AudioClip>("FmodData/" + Data.clips[index].path);  // timed like the game's loads
                 if (clips[index] == null) Debug.Log("RUB_FMOD no clip FmodData/" + Data.clips[index].path);
             }
@@ -545,7 +547,7 @@ namespace RubCompat
         internal static void Untrack(FmodInstance instance) { updating.Remove(instance); }
 
         // A free voice, or the quietest one playing if it is quieter than the sound that wants one; null if none.
-        internal static bool Silent, NoLoad;
+        internal static bool Silent, NoLoad, NoStreams;
         internal static float StreamGap;
         internal static bool WaitLoaded;
         static int notReady;
