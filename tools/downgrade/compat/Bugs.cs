@@ -4,6 +4,7 @@
 //   -rub-timeline-root on|off (default on) TimelineRoot below: the timelines' root offsets (cutscene walks end where
 //                     Unity 6 puts them); -rub-timeline-root-log for RUB_TLROOT lines of what it writes.
 //   -rub-ripple-grab off|game (PS Vita default off) RippleGrab below: PlagueRoot's grab-distortion ripples ([G] black blob).
+//   -rub-ui-select on|off     (default on) SelectionResync below: a menu's first selection shows as selected.
 //   -rub-bugs-probe   RUB_BUGS lines: the player's and the training dummies' root motion (Animator.velocity,
 //                     deltaPosition, hasRootMotion, Actor.velocity, Rigidbody2D.velocity) every frame while the player
 //                     dashes or a DimonCore swings, and a census of the Animators that have an OnAnimatorMove script.
@@ -1349,6 +1350,68 @@ namespace RubCompat
         }
     }
 
+    // playtest (2026-11-22, 'menu buttons not highlighted when focused'): Unity 2019.1+ works a Selectable's look out
+    // from hasSelection whenever it is drawn, so the EventSystem's selection shows as selected once its button is
+    // enabled and interactable. 2018.2 keeps a state that only OnSelect, pointer events and OnEnable set, and its
+    // OnSelect leaves the state alone while the button isn't interactable: the title menu selects Start Game while
+    // its CanvasGroup is still fading in (not interactable), so Start Game stayed Normal when the group turned
+    // interactable, until the pad moved the focus. The same goes for a button selected while inactive (the
+    // EventSystem sends OnSelect only to active objects; 2019.1's OnEnable picks the selection up). Here, once a
+    // frame: when the selection is a new object, or its Selectable has just become enabled and interactable, the
+    // Selectable's own OnSelect runs (only Selectable's: no sound or script of the game's ISelectHandlers, which
+    // Unity 6 doesn't send then either), for the Selectables that don't override OnSelect (InputField's opens the
+    // keyboard).
+    //   -rub-ui-select on|off   (default on)
+    public class SelectionResync : MonoBehaviour
+    {
+        static readonly Dictionary<Type, bool> plain = new Dictionary<Type, bool>();
+        GameObject last;
+        UnityEngine.UI.Selectable lastSelectable;
+        bool lastReady;
+        public static int Resynced;
+
+        internal static void Install(string[] args)
+        {
+            string mode = RubFlags.Value(args, "-rub-ui-select", "on", "on");
+            Debug.Log("RUB_UISELECT " + mode);
+            if (mode != "on") return;
+            var go = new GameObject("RubSelectionResync");
+            DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideInHierarchy;
+            go.AddComponent<SelectionResync>();
+        }
+
+        void LateUpdate()
+        {
+            UnityEngine.EventSystems.EventSystem events = UnityEngine.EventSystems.EventSystem.current;
+            GameObject selected = events == null ? null : events.currentSelectedGameObject;
+            if (selected != last)
+            {
+                lastSelectable = selected == null ? null : selected.GetComponent<UnityEngine.UI.Selectable>();
+                if (lastSelectable != null && !Plain(lastSelectable.GetType())) lastSelectable = null;
+            }
+            UnityEngine.UI.Selectable selectable = lastSelectable;
+            bool ready = selectable != null && selectable.isActiveAndEnabled && selectable.IsInteractable();
+            if (ready && (selected != last || !lastReady))
+            {
+                selectable.OnSelect(new UnityEngine.EventSystems.BaseEventData(events));
+                if (++Resynced <= 20) Debug.Log("RUB_UISELECT " + Hierarchy.Full(selected.transform) + (selected != last ? "" : " (became interactable)"));
+            }
+            last = selected;
+            lastReady = ready;
+        }
+
+        static bool Plain(Type type)
+        {
+            bool result;
+            if (plain.TryGetValue(type, out result)) return result;
+            MethodInfo method = type.GetMethod("OnSelect", new[] { typeof(UnityEngine.EventSystems.BaseEventData) });
+            result = method != null && method.DeclaringType == typeof(UnityEngine.UI.Selectable);
+            plain[type] = result;
+            return result;
+        }
+    }
+
     public class Bugs : MonoBehaviour
     {
         static bool probe;
@@ -1407,7 +1470,8 @@ namespace RubCompat
             TimelineRoot.Configure(args);
             BugsWatch.Install(args);
             RippleGrab.Install(args);
-            pdTest = RubFlags.Has(args, "-rub-bugs-pd-test");
+            SelectionResync.Install(args);
+            pdTest =RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");
             hurtShots = RubFlags.Has(args, "-rub-bugs-hurt-shots");
             swapDistortion = RubFlags.Has(args, "-rub-bugs-swap-distortion");
