@@ -137,6 +137,7 @@ partial class DowngradeAssemblies
         new Pass("perf4", Scope.Game, SpreadPoolInit),  // perf4 (rewriter/Perf4.cs): -rub-pool-spread, pools built over frames
         new Pass("perf4", Scope.Game, ThrottleHazardTriggers),  // perf4 (rewriter/Perf4.cs): -rub-hazard-every
         new Pass("perf4", Scope.Game, LighterFocusItems),  // perf4 (rewriter/Perf4.cs): -rub-focus-lite
+        new Pass("perf4", Scope.Game, CachedCanvasGraphic),  // perf4 (rewriter/Perf4.cs): -rub-canvas-cache
         new Pass("perf4", Scope.All, NoKeyboardReads),  // perf4 (rewriter/Perf4.cs): -rub-no-keyboard (InControl)
         new Pass("perf", Scope.Game, RouteSpriteCulling),
         new Pass("perf", Scope.Game, StoredSpriteRects),  // memperf

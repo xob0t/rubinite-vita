@@ -71,6 +71,11 @@ using UnityEngine.SceneManagement;
 //                            its interval compiled to 1 here), and its SetDistanceWarningArrowAngle writes a rotation and a
 //                            local position every frame. With on, the wall check runs every 4th frame (staggered by the phase)
 //                            and the two transform writes only when the value changes (rewriter LighterFocusItems).
+//   -rub-canvas-cache on|off CanvasIdleDisabler.LateUpdate (2-5 canvases, 0.17-0.45 ms a frame on the console) asks
+//                            GetComponentInChildren<Graphic>(false) over its whole canvas every frame, to turn the canvas
+//                            off while nothing in it is active. With on, the graphic it found is remembered: while that one
+//                            is still active in the hierarchy the answer is the same without the walk; otherwise it walks
+//                            again (rewriter CachedCanvasGraphic). Same result every frame.
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
 //   -rub-focus-throttle on|off  (on on the PS Vita) SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
@@ -104,6 +109,7 @@ namespace RubCompat
         internal static bool noKeyboard;
         internal static int hazardEvery = 1;
         internal static bool focusLite;
+        internal static bool canvasCache;
         static string fpsMode = "game";
         static int fpsSets;
         internal static bool uiSplit;
@@ -128,6 +134,7 @@ namespace RubCompat
             noKeyboard = RubFlags.Value(args, "-rub-no-keyboard", "off", "off") == "on";
             hazardEvery = Mathf.Max(1, RubFlags.Int(args, "-rub-hazard-every", 1));
             focusLite = RubFlags.Value(args, "-rub-focus-lite", "off", "off") == "on";
+            canvasCache = RubFlags.Value(args, "-rub-canvas-cache", "off", "off") == "on";
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -147,7 +154,7 @@ namespace RubCompat
             if (jobs > 0) Jobs(jobs);
             Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") +
                       ", pool spread " + (poolBudgetMs > 0f ? poolBudgetMs.ToString("F0", Inv) + " ms" : "off") +
-                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", focus lite " + (focusLite ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", focus lite " + (focusLite ? "on" : "off") + ", canvas cache " + (canvasCache ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
@@ -249,6 +256,9 @@ namespace RubCompat
                 case "focus-lite":
                     focusLite = on;
                     return true;
+                case "canvas-cache":
+                    canvasCache = on;
+                    return true;
             }
             return false;
         }
@@ -271,6 +281,8 @@ namespace RubCompat
                     return noKeyboard ? "on" : "off";
                 case "focus-lite":
                     return focusLite ? "on" : "off";
+                case "canvas-cache":
+                    return canvasCache ? "on" : "off";
                 case "hazard-every":
                     return hazardEvery.ToString(Inv);
             }
@@ -368,6 +380,21 @@ namespace RubCompat
         {
             if (focusLite && t.localPosition == v) return;
             t.localPosition = v;
+        }
+
+        // ---- -rub-canvas-cache (rewriter CachedCanvasGraphic): CanvasIdleDisabler's GetComponentInChildren<Graphic>(false) ----
+        static readonly Dictionary<int, UnityEngine.UI.Graphic> canvasGraphic = new Dictionary<int, UnityEngine.UI.Graphic>();
+
+        public static UnityEngine.UI.Graphic CanvasGraphic(Component self, bool includeInactive)
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            if (!canvasCache || includeInactive) return self.GetComponentInChildren<UnityEngine.UI.Graphic>(includeInactive);
+            int id = self.GetInstanceID();
+            UnityEngine.UI.Graphic g;
+            if (canvasGraphic.TryGetValue(id, out g) && g != null && g.gameObject.activeInHierarchy && g.transform.IsChildOf(self.transform)) return g;
+            g = self.GetComponentInChildren<UnityEngine.UI.Graphic>(false);
+            canvasGraphic[id] = g;
+            return g;
         }
 
         // ---- -rub-pool-spread (rewriter SpreadPoolInit) ----

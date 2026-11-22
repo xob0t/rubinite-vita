@@ -311,6 +311,28 @@ partial class DowngradeAssemblies
         return n;
     }
 
+    // CanvasIdleDisabler.LateUpdate's GetComponentInChildren<Graphic>(bool) goes through RubCompat.Perf4.CanvasGraphic
+    // (-rub-canvas-cache): the same stack (the component, the bool), the same Graphic-or-null result.
+    static int CachedCanvasGraphic(ModuleDefinition module)
+    {
+        TypeDefinition disabler = module.GetType("CanvasIdleDisabler");
+        if (disabler == null) return 0;
+        Count("type CanvasIdleDisabler", 1);
+        int n = 0;
+        foreach (MethodDefinition method in disabler.Methods.Where(m => m.HasBody && (m.Name == "LateUpdate" || m.Name == "RubHubLateUpdate")))
+            foreach (Instruction x in method.Body.Instructions)
+            {
+                var called = x.Operand as GenericInstanceMethod;
+                if (called == null || called.Name != "GetComponentInChildren" || called.Parameters.Count != 1 ||
+                    called.GenericArguments.Count != 1 || called.GenericArguments[0].FullName != "UnityEngine.UI.Graphic")
+                    continue;
+                x.OpCode = OpCodes.Call;
+                x.Operand = CompatMethod(module, "Perf4", "CanvasGraphic");
+                n++;
+            }
+        return n;
+    }
+
     // a generic method the module already calls somewhere (its GenericInstanceMethod), by declaring type and name
     static MethodReference FindCalledGeneric(ModuleDefinition module, string declaringType, string name)
     {

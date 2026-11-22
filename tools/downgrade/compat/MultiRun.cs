@@ -194,6 +194,8 @@ namespace RubCompat
                 v => Perf4.AbSet("hazard-every", v), () => Perf4.AbRead("hazard-every")),
             Switch_("focus-lite", "FocusItem: wall check every 4th frame, transform writes only on change: on/off (perf4's -rub-focus-lite)",
                 v => Perf4.AbSet("focus-lite", v), () => Perf4.AbRead("focus-lite")),
+            Switch_("canvas-cache", "CanvasIdleDisabler remembers the active graphic it found instead of walking the canvas each frame: on/off (perf4's -rub-canvas-cache)",
+                v => Perf4.AbSet("canvas-cache", v), () => Perf4.AbRead("canvas-cache")),
             Switch_("burn-idle", "no particle reads in the idle burning debuff: on/off (perf4's -rub-burn-idle)",
                 v => Perf4.AbSet("burn-idle", v), () => Perf4.AbRead("burn-idle")),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",
