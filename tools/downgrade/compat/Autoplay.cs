@@ -227,7 +227,7 @@ namespace RubCompat
         }
 
         static bool typesFound;
-        static Member gpInstance, gpPlayer, gpLevel, gpCutScene, gpMovement;
+        static Member gpInstance, gpPlayer, gpLevel, gpCutScene, gpMovement, gpPlot;
         static Member lmBoss, lmEnemyManager, lmAppear, lmEnableDead, lmEnableDash, emEnemies;
         static Member plHP, plAttr, plState, plBottles, plChecking, plCrit, attrMaxHP, attrAddCrit;
         static Member enHP, enDead, enFocus, fiCount, fiFill, fiAddCrit, critMax;
@@ -244,6 +244,7 @@ namespace RubCompat
             gpLevel = Member.Find(gamePlay, "levelManager");
             gpCutScene = Member.Find(gamePlay, "isCutSceneMode");
             gpMovement = Member.Find(gamePlay, "enablePlayerMovement");
+            gpPlot = Member.Find(gamePlay, "enablePlotControl");
             lmBoss = Member.Find(level, "boss");
             lmEnemyManager = Member.Find(level, "enemyManager");
             lmAppear = Member.Find(level, "bossAppearPoint");
@@ -321,7 +322,7 @@ namespace RubCompat
         int bottles, targetMarks;
         object playerState;
         string stateName = "", lastStateName = "", sceneName = "";
-        bool cutscene, canMove, levelNoPlayer;
+        bool cutscene, canMove, levelNoPlayer, plotWalk;
         string targetName = "none";
 
         // the schedule
@@ -446,6 +447,8 @@ namespace RubCompat
                 sensors.Clear();         // scene's, and walked Ghost into a wall instead of to its sensor)
                 nextExploreLog = 0f;
                 warped.Clear();
+                plotWaitLogged = false;
+                standInsOn.Clear();
                 tutorial = null;
                 nextTutorialScan = 0f;
                 tutorialEnded = tutorialEndLogged = false;
@@ -455,6 +458,7 @@ namespace RubCompat
             boss = null;
             level = null;
             levelNoPlayer = false;
+            plotWalk = false;
             try
             {
                 object gamePlay = gpInstance == null ? null : gpInstance.Get(null);
@@ -484,6 +488,7 @@ namespace RubCompat
                 bottles = plBottles == null ? 0 : (int)F(plBottles.Get(player), 0f);
                 cutscene = gpCutScene != null && Equals(gpCutScene.Get(gamePlay), true);
                 canMove = gpMovement == null || Equals(gpMovement.Get(gamePlay), true);
+                plotWalk = gpPlot != null && Equals(gpPlot.Get(gamePlay), true);
                 bool dead = stateName == "Dead";
                 if (dead) canMove = false;
                 if (god && !dead && playerHP < 0.45f * playerMax)  // at or under 0 too: with enableDead off HP goes negative (Witch: -590)
@@ -694,8 +699,29 @@ namespace RubCompat
                     .Append(' ').Append(body.bodyType).Append(" cons=").Append(body.constraints);
             Camera cam = Camera.main;
             if (cam != null) line.Append(" cam=").Append(cam.transform.position.ToString("F1"));
-            line.Append(" steer=").Append(steer.ToString("F2")).Append(" scene=").Append(sceneName);
+            line.Append(" steer=").Append(steer.ToString("F2"));
+            if (target != null && targetCenter != null) line.Append(" blockedBy=").Append(Blocker(playerCenter.position, targetCenter.position, target));
+            line.Append(" scene=").Append(sceneName);
             Debug.Log(line.ToString());
+        }
+
+        // autoplay (3): the first solid collider (not hers, not the goal's, no trigger) on the straight line to a point
+        readonly RaycastHit2D[] blockHits = new RaycastHit2D[16];
+
+        string Blocker(Vector2 from, Vector2 to, Component goalObject)
+        {
+            Vector2 d = to - from;
+            int n = Physics2D.RaycastNonAlloc(from, d.normalized, blockHits, d.magnitude);
+            for (int i = 0; i < n; i++)
+            {
+                Collider2D c = blockHits[i].collider;
+                if (c == null || c.isTrigger || c.transform.IsChildOf(player.transform)) continue;
+                Rigidbody2D body = c.attachedRigidbody;
+                if (body != null && body.transform.IsChildOf(player.transform)) continue;
+                if (goalObject != null && (c.transform.IsChildOf(goalObject.transform) || body != null && body.transform.IsChildOf(goalObject.transform))) continue;
+                return Hierarchy.Full(c.transform).Replace(' ', '_') + "@" + blockHits[i].point.ToString("F1").Replace(" ", "");
+            }
+            return "none";
         }
 
         bool Alive(Component enemy)
@@ -949,7 +975,41 @@ namespace RubCompat
         // that opens anyway outside a cutscene is closed with Circle (Back).
         static Member mcInstance, mcCurrent;
         float skipCycleStart = -1f, nextMenuClose;
-        bool skipGaveUp;
+        bool skipGaveUp, plotWaitLogged;
+
+        // autoplay (3): a playing director owns a cutscene stand-in (IDummyPlayer: DummyPlayer) that hasn't come on yet in
+        // this cutscene. Waits 6 s at most per cutscene (a stand-in some branch never turns on).
+        static Type dummyType;
+        readonly List<int> standInsOn = new List<int>();
+        float standInWaitFrom = -1f;
+        bool standInLogged;
+
+        bool StandInPending()
+        {
+            if (dummyType == null) dummyType = FindType("IDummyPlayer") ?? typeof(Autoplay);
+            if (dummyType == typeof(Autoplay)) return false;
+            if (standInWaitFrom < 0f) standInWaitFrom = now;
+            if (now - standInWaitFrom > 6f) return false;
+            string pending = null;
+            foreach (var director in FindObjectsOfType<UnityEngine.Playables.PlayableDirector>())
+            {
+                if (director.state != UnityEngine.Playables.PlayState.Playing) continue;
+                foreach (Component c in director.GetComponentsInChildren(dummyType, true))
+                {
+                    if (c.gameObject.activeInHierarchy)
+                    {
+                        if (!standInsOn.Contains(c.GetInstanceID())) standInsOn.Add(c.GetInstanceID());
+                    }
+                    else if (!standInsOn.Contains(c.GetInstanceID()) && pending == null) pending = director.name + "/" + c.name + " t=" + director.time.ToString("F2");
+                }
+            }
+            if (pending != null && !standInLogged)
+            {
+                standInLogged = true;
+                Debug.Log("RUB_AUTOPLAY cutscene skip waits for the stand-in " + pending + " at " + T() + " scene=" + sceneName);
+            }
+            return pending != null;
+        }
         int skips;
 
         void SkipCutscene()
@@ -972,6 +1032,25 @@ namespace RubCompat
                     skipCycleStart = -1f;
                     return;
                 }
+                // autoplay (3): not while she walks to the cutscene's stand-in (GamePlayCore.enablePlotControl: DummyPlayer
+                // holds the director at speed 0 until she's on its start). A skip then jumps the director to its end with
+                // the stand-in's Animator still inactive, so DummyPlayer.OnDisable puts her on the stand-in's START: Master's
+                // appear cutscene left her at the foot of the stairs, outside the arena (0 % in reach on the console).
+                if (plotWalk)
+                {
+                    skipCycleStart = -1f;
+                    if (!plotWaitLogged) Debug.Log("RUB_AUTOPLAY cutscene skip waits for the plot walk at " + T() + " scene=" + sceneName);
+                    plotWaitLogged = true;
+                    return;
+                }
+                // ... nor before the stand-in is on at all: a skip before its ActivationTrack clip starts (Master's appear
+                // cutscene: 3.17 s in) jumps past it, so nothing ever moves her into the arena and BattleWallCollider
+                // shuts her out. Skipped inside the clip, SkipCheck goes to the clip's end, where OnDisable places her.
+                if (StandInPending())
+                {
+                    skipCycleStart = -1f;
+                    return;
+                }
                 if (skipCycleStart < 0f) skipCycleStart = now;
                 // a cutscene the skip doesn't end in 8 s (Cult's PritestAppearOpeningCutScene ran 112 s under it,
                 // 24 s without): plain presses for the rest of it
@@ -988,6 +1067,8 @@ namespace RubCompat
             }
             skipCycleStart = -1f;
             skipGaveUp = false;
+            standInWaitFrom = -1f;
+            standInLogged = false;
             if (player == null || now < nextMenuClose) return;
             if (menu != null && menu.GetType().Name == "Option")  // the pause menu (MenuCore opens it on a Start press outside cutscenes)
             {
@@ -1215,6 +1296,7 @@ namespace RubCompat
                 double r = rng.NextDouble();
                 Vector2 side = new Vector2(-toTarget.y, toTarget.x) * (rng.NextDouble() < 0.5 ? 1f : -1f);
                 dodgeDir = r < 0.5 ? side : r < 0.75 ? -toTarget : toTarget;
+                if (distance > FarAway) dodgeDir = approachSteered ? approach : toTarget;  // autoplay (3): far, dodges close in
                 dodgeUntil = now + 0.3f;
                 dodgeTapped = false;
                 nextDodge = now + Range(2f, 4f);
@@ -1222,6 +1304,9 @@ namespace RubCompat
                 return;
             }
             if (now >= moveEnd) NextMove(distance);
+            // autoplay (3): out of reach, whatever the move (but a guarded target's Focus): back in with a Combo, which walks
+            // and dashes there. Standing to Aim or wandering 7+ units off kept PlagueRoot's snake in reach ~55 % of the fight.
+            if (!careful && distance > FarAway && move != Move.Combo && !(move == Move.Aim && Active(Get(target, "shield")))) StartMove(Move.Combo);
             Vector2 toward = approachSteered ? approach : toTarget;
             switch (move)
             {
@@ -1237,7 +1322,7 @@ namespace RubCompat
                     if (distance > 1.5f && !blocked)
                     {
                         stick = toward;
-                        if (distance > 6f && now >= nextDash && Tap(Cross, EvDash)) nextDash = now + 1.2f;
+                        if (distance > 6f && now >= nextDash && Tap(Cross, EvDash)) nextDash = now + (distance > FarAway ? 0.8f : 1.2f);
                     }
                     else
                     {
@@ -1292,6 +1377,16 @@ namespace RubCompat
             else if (r < 0.72) move = Move.Aim;
             else if (r < 0.88) move = Move.Reposition;
             else move = Move.Critical;
+            if (!careful && !guarded && distance > FarAway) move = Move.Combo;  // autoplay (3): out of reach, closing in first
+            StartMove(move);
+        }
+
+        const float FarAway = 6.5f;  // autoplay (3): out of reach for the bot's moves (the runner's fight check: 10)
+
+        void StartMove(Move next)
+        {
+            move = next;
+            bool guarded = !careful && target != null && Active(Get(target, "shield"));
             switch (move)
             {
                 case Move.Combo:
@@ -1597,6 +1692,18 @@ namespace RubCompat
                 ToTarget(out distance);
                 line.Append(" target=").Append(target.GetType().Name).Append('/').Append(targetName.Replace(' ', '_')).Append(" hp=").Append(targetHP.ToString("F1"))
                     .Append(" start=").Append(targetStartHP.ToString("F1")).Append(" dist=").Append(distance.ToString("F1")).Append(" marks=").Append(targetMarks);
+                var bodies = Get(target, "bodies") as IList;  // autoplay (3): a body of segments: how many are out, its state
+                if (bodies != null)
+                {
+                    int active = 0;
+                    foreach (object o in bodies)
+                    {
+                        var segment = o as Component;
+                        if (segment != null && segment.gameObject.activeInHierarchy) active++;
+                    }
+                    line.Append(" segs=").Append(active).Append('/').Append(bodies.Count).Append(" tstate=").Append(Get(target, "currentState"))
+                        .Append(" at=").Append(targetCenter.name.Replace(' ', '_'));
+                }
             }
             else line.Append(" target=none");
             if (boss != null && boss != target) line.Append(" boss=").Append(boss.GetType().Name).Append(" bosshp=").Append(F(enHP.Get(boss), 0f).ToString("F1"));

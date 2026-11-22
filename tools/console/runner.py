@@ -738,8 +738,9 @@ def game_errors(lines):
 
 
 def fight_quality(lines, scene=None):
-    """The bot's fight beats, using each target's own starting HP."""
-    dists, hps, floors = [], [], 0
+    """The bot's fight beats, using each target's own starting HP. The HP falls when a beat's target is under its own
+    start, or the level boss's (bosshp=, the bot fighting one of its parts: PlagueRoot's snakes count PlagueRootCore down)."""
+    dists, hps, floors, boss = [], [], 0, []
     fell = False
     for line in lines:
         m = AP.search(line)
@@ -752,12 +753,16 @@ def fight_quality(lines, scene=None):
         fell |= hp < start
         floor = re.search(r'\bbossfloor[:=](\d+)', line)
         floors += int(floor.group(1)) if floor else 0
+        b = re.search(r' bosshp=([\d.]+)', line)
+        if b:
+            boss.append(float(b.group(1)))
     if not dists:
         return {'beats': 0}
     near = sum(1 for d in dists if d < 10)
     return {'beats': len(dists), 'near_pct': round(100 * near / len(dists)), 'near_beats': near,
             'median_dist': round(statistics.median(dists), 1), 'hp_start': hps[0], 'hp_min': min(hps),
-            'hp_end': hps[-1], 'bossfloor': floors, 'hp_fell': fell or floors > 0}
+            'hp_end': hps[-1], 'bossfloor': floors, 'boss_hp': [boss[0], min(boss)] if boss else None,
+            'hp_fell': fell or floors > 0 or bool(boss) and min(boss) < boss[0]}
 
 
 def phases(lines, top=9):
