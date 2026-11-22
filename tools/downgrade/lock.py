@@ -7,7 +7,8 @@ don't collide.
     uv run tools/downgrade/lock.py wait <name> [--wait SECONDS]   # exit 0 once it is free (not taken)
     uv run tools/downgrade/lock.py status
 
-<name> is vita-device, vita-build or pc-build. --wait is how long take, run and wait wait for the lock;
+<name> is vita-device, vita-build, pc-build or vita3k-<n> (green's Vita3K instance n, for agents that keep an
+instance between runs and for tools/console/smoke.sh; work/vita3k-<n>.lock). --wait is how long take, run and wait wait for the lock;
 the default, 0, fails at once and says who holds it and since when. All three exit 75 when the lock
 stayed held. Taking publishes a complete lock file without replacing an existing one. Conflicting takers queue
 in arrival order. Release checks that the file still names you before removing it.
@@ -65,6 +66,7 @@ import winapi
 
 WORK = Path(__file__).resolve().parents[2] / 'work'
 LOCKS = ('vita-device', 'vita-build', 'pc-build')
+INSTANCE_LOCK = re.compile(r'vita3k-\d+')  # one Vita3K instance on green
 BUILD_LOCKS = ('vita-build', 'pc-build')
 NOT_TAKEN = 75  # exit code of take, run and wait when the lock stayed held (EX_TEMPFAIL)
 INTERRUPTED = 130  # exit code of `run` after Ctrl+C
@@ -75,8 +77,8 @@ SHARED_DEVICE_LOCK = Path(os.environ.get('VITA_DEVICE_LOCK') or Path.home() / '.
 
 
 def path(name):
-    if name not in LOCKS:
-        sys.exit(f'unknown lock {name!r}; one of {", ".join(LOCKS)}')
+    if name not in LOCKS and not INSTANCE_LOCK.fullmatch(name or ''):
+        sys.exit(f'unknown lock {name!r}; one of {", ".join(LOCKS)} or vita3k-<n>')
     if name == 'vita-device':
         return SHARED_DEVICE_LOCK
     return WORK / f'{name}.lock'
@@ -510,7 +512,7 @@ def main(argv):
         prog='lock.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument('action', choices=['take', 'release', 'run', 'wait', 'status'])
-    parser.add_argument('name', nargs='?', choices=LOCKS)
+    parser.add_argument('name', nargs='?', help=f'{", ".join(LOCKS)} or vita3k-<n>')
     parser.add_argument('holder', nargs='?', help='"<name>: <purpose>"; release needs only the name')
     parser.add_argument(
         '--wait',
@@ -522,7 +524,9 @@ def main(argv):
     )
     args = parser.parse_args(argv)
     if args.action == 'status':
-        for name in LOCKS:
+        instances = sorted((p.stem for p in WORK.glob('vita3k-*.lock') if INSTANCE_LOCK.fullmatch(p.stem)),
+                           key=lambda n: int(n.split('-')[1]))
+        for name in (*LOCKS, *instances):
             note = ' (stale: its lock.py has ended; the next take removes it)' if stale(name) else ''
             print(f'{name:12} {holding(name)}{note}')
         return 0
@@ -530,6 +534,8 @@ def main(argv):
         if args.name is None:
             parser.error('wait needs a lock name')
         return wait_free(args.name, args.wait)
+    if args.name is not None:
+        path(args.name)  # an unknown name exits here
     if args.name is None or args.holder is None:
         parser.error(f'{args.action} needs a lock name and a holder')
     if args.action == 'take':

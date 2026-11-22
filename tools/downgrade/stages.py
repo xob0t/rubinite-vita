@@ -53,6 +53,7 @@ FILE_STAGES = [
     ('tools/downgrade/LoadCheck.cs', NEUTRAL),
     ('tools/downgrade/unity/*', DATA),  # copied into the project by editor_scripts
     ('tools/downgrade/vita.py', NEUTRAL),
+    ('tools/downgrade/build_symbols.py', NEUTRAL),  # keeps the built module's symbols in work/symbols
     ('tools/downgrade/lock.py', NEUTRAL),
     ('tools/downgrade/lock_test.py', NEUTRAL),
     ('tools/downgrade/winapi.py', NEUTRAL),

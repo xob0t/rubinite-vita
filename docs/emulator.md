@@ -53,6 +53,13 @@ bash tools/console/smoke.sh                         # RUBI00008, 90 s, the five 
 bash tools/console/smoke.sh -a RUBI00008 -s 60 GhostLevel BeastLevel
 ```
 
+Instances belong to agents (22 Nov): emu 1-2, bugs 3-6, perf4 7, autoplay 8-12, timing 13-15, rubinite-critical 16-22, perf6 23-26.
+Pass `-i` with your own range.
+An agent that keeps an instance between runs holds its lock, `uv run tools/downgrade/lock.py take vita3k-7 "perf4: <purpose>"`, and releases it when done (`lock.py release vita3k-7 perf4`).
+smoke.sh skips an instance that is running, whose lock is held, or whose `/opt/vita3k/inst/<n>/owner.txt` on green names another checkout and is under 20 minutes old.
+It then holds `vita3k-<n>` for every instance it uses, inside `lock.py run`, so they are freed however it ends, and it writes their owner.txt.
+`work/emu/emu.sh` refuses `args`, `start`, `stop` and `run` on an instance whose lock someone else holds; set `EMU_OWNER=<your name>` for your own.
+
 Each instance runs `-rub-scene <scene> -rub-autoplay monkey -rub-god -rub-smoke <secs>` (`compat/Autoplay.cs`):
 - `monkey` mashes the pad from a seed (stick spans, about half of them toward the fight; attack, dash, Focus, Critical, shoot). It has no fight plan, so it has nothing to stall on, and it dashes and gets slowed down far more often than the fight bot.
 - `-rub-smoke` arms when the fight starts. The arena is the union of the scene's Cinemachine confiner shapes plus 4 units. Every frame it checks the player, the level boss and the game's `EnemyManager` enemies: outside the arena, or (the player only; enemies teleport by design: Ghost to its puppets, Witch, Guardian) moved further in the frame than 60 units/s (`-rub-smoke-speed`) allows for the frame's real (unscaled) time plus 3 units. A body's velocity isn't checked: the game sets its actors' velocity to x 1/timeScale in its hit-stops (`Actor.OnRebindAnimatorVelocity`, with `fixedDeltaTime` scaled alike), so 400+ units/s at timeScale 0.02 is normal there. The first violation, an exception or a `RUB_NRE` gives `RUB_SMOKE FAIL` with the actor, its position, velocity, Animator clips, state, root motion settings, `timeScale` and `deltaTime`, and the game quits. A fight that never starts fails too. `RUB_SMOKE PASS` comes after the fight time.
