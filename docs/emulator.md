@@ -56,6 +56,7 @@ bash tools/console/smoke.sh -a RUBI00008 -s 60 GhostLevel BeastLevel
 Each instance runs `-rub-scene <scene> -rub-autoplay monkey -rub-god -rub-smoke <secs>` (`compat/Autoplay.cs`):
 - `monkey` mashes the pad from a seed (stick spans, about half of them toward the fight; attack, dash, Focus, Critical, shoot). It has no fight plan, so it has nothing to stall on, and it dashes and gets slowed down far more often than the fight bot.
 - `-rub-smoke` arms when the fight starts. The arena is the union of the scene's Cinemachine confiner shapes plus 4 units. Every frame it checks the player, the level boss and the game's `EnemyManager` enemies: outside the arena, or (the player only; enemies teleport by design: Ghost to its puppets, Witch, Guardian) moved further in the frame than 60 units/s (`-rub-smoke-speed`) allows for the frame's real (unscaled) time plus 3 units. A body's velocity isn't checked: the game sets its actors' velocity to x 1/timeScale in its hit-stops (`Actor.OnRebindAnimatorVelocity`, with `fixedDeltaTime` scaled alike), so 400+ units/s at timeScale 0.02 is normal there. The first violation, an exception or a `RUB_NRE` gives `RUB_SMOKE FAIL` with the actor, its position, velocity, Animator clips, state, root motion settings, `timeScale` and `deltaTime`, and the game quits. A fight that never starts fails too. `RUB_SMOKE PASS` comes after the fight time.
+- Two of the game's designed moves are let through (timing, 22 Nov): the player held by a boss's grab (`BeCatched`: `BeCatchedAction` puts the player on the boss's catch point every frame, and Nestling's `GrabAttack` flips the boss once mid-grab, so the player jumps across it) has no frame-jump check; enemies get 4 more units of arena (Ghost's Attack1 waits 3 units diagonal of the player, `GhostNode.Attack1.SetReadyPos`, whatever the walls). The throws it is there for were 50-930 units.
 - The app needs a code module with the smoke mode. Logs go to `work/smoke/<stamp>/`.
 
 ## Emulator-only problems
@@ -76,6 +77,7 @@ Each instance runs `-rub-scene <scene> -rub-autoplay monkey -rub-god -rub-smoke 
     - the dash and attacks travel;
     - the tutorial pop-up has no garbage tiles. Its video still doesn't play.
   - New:
+    - (Causes, timing, 22 Nov: the game's Actor multiplies the root velocity by 1 / timeScale, and RubCompat's emulated velocity was the clip's game-time speed, so a velocity from a hit's 0.02 slow motion was 50 times the clip's; it reached the bodies at a slow motion's end and, kept by a disabled Actor, on the first frame of the next attack. Fixed by the velocity per real second, `-rub-rm-units real`. And `RigidbodyTopdown`'s knockback friction reverses and grows in frames over 1/8 s, fixed by `-rub-friction-cap`.)
     - Some time into a fight, a boss (Beast, Nestling, Master) or the player (PlagueRoot) is thrown 100-225 units, out of the arena, and the fight can't go on. Root motion is the suspect.
     - Grey boxes cover the lower part of TutorialLevel's props that stand in water.
     - Tutorial lesson 2's last step, against the attacking dummy, can't be done with lagged key presses.

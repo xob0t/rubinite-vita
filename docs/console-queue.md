@@ -70,6 +70,7 @@ Results from two requests are on two builds unless their `build` is the same.
    Then the log is pulled to `work/console-results/<name>/<run>.log`, and the game quit.
 6. Battery: before each run, under 30 % (`--min-battery`), it stops and posts "charge the console" in the Log.
 7. Checks each scene: a RUB_FRAMES line with at least half of `fight_s`; the target within reach (< 10) 80 % of the fight and its HP falling (perf4's fightq); no RUB_NRE; no RUB_INSTALL_FAIL or RUB_AB refused; each flag's engaged line; each A/B set with an engaged segment.
+   Also the game's speed (timing, `compat/GameSpeed.cs`): the scene's and each A/B set's `speed=` (game seconds per real second at time scale 1) within 1 +- 0.03, and `speed=` present at all when the run has a setting that can change it ([performance.md](performance.md#measurement-protocol), rule 9). The tables get a game speed column.
    A run that fails a check is marked invalid in the table, with the reason; it is kept, not rerun.
 8. Writes `work/console-results/<name>.md` (the fight table, the A/B table with each segment, phases, memory, the problems) and `<name>.json` (the same, for scripts), moves the request to `work/console-queue/done/`, and appends one Log line: `runner: <name> (<requester>) on the console: <valid>/<runs> runs valid; <scene ms p95, A=, B=>; <results path>`.
 9. After the queue, if a module was on the console, syncs `builds/` back for the user (`--no-sync-back` to leave it).
