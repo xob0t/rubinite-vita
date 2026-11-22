@@ -1350,21 +1350,24 @@ namespace RubCompat
         }
     }
 
-    // playtest (2026-11-22, 'menu buttons not highlighted when focused'): a Selectable that is the EventSystem's
-    // selection when it becomes enabled shows its selected look in Unity 2019.1+ (Selectable.OnEnable sets
-    // hasSelection when EventSystem.current.currentSelectedGameObject is its object). 2018.2's OnEnable doesn't, and
-    // the EventSystem sends OnSelect only to active objects, so a menu that selects its first button before the
-    // button is enabled (the title menu's Start Game, every menu that opens with a selection) showed it unselected
-    // until the pad moved the focus. Here, once a frame: when the selection is a new object, or its object has
-    // just become active, its Selectable's own OnSelect runs (only Selectable's: no sound or script of the game's
-    // ISelectHandlers, which Unity 6 doesn't send either), for the Selectables that don't override OnSelect
-    // (InputField's opens the keyboard).
+    // playtest (2026-11-22, 'menu buttons not highlighted when focused'): Unity 2019.1+ works a Selectable's look out
+    // from hasSelection whenever it is drawn, so the EventSystem's selection shows as selected once its button is
+    // enabled and interactable. 2018.2 keeps a state that only OnSelect, pointer events and OnEnable set, and its
+    // OnSelect leaves the state alone while the button isn't interactable: the title menu selects Start Game while
+    // its CanvasGroup is still fading in (not interactable), so Start Game stayed Normal when the group turned
+    // interactable, until the pad moved the focus. The same goes for a button selected while inactive (the
+    // EventSystem sends OnSelect only to active objects; 2019.1's OnEnable picks the selection up). Here, once a
+    // frame: when the selection is a new object, or its Selectable has just become enabled and interactable, the
+    // Selectable's own OnSelect runs (only Selectable's: no sound or script of the game's ISelectHandlers, which
+    // Unity 6 doesn't send then either), for the Selectables that don't override OnSelect (InputField's opens the
+    // keyboard).
     //   -rub-ui-select on|off   (default on)
     public class SelectionResync : MonoBehaviour
     {
         static readonly Dictionary<Type, bool> plain = new Dictionary<Type, bool>();
         GameObject last;
-        bool lastActive;
+        UnityEngine.UI.Selectable lastSelectable;
+        bool lastReady;
         public static int Resynced;
 
         internal static void Install(string[] args)
@@ -1382,18 +1385,20 @@ namespace RubCompat
         {
             UnityEngine.EventSystems.EventSystem events = UnityEngine.EventSystems.EventSystem.current;
             GameObject selected = events == null ? null : events.currentSelectedGameObject;
-            bool active = selected != null && selected.activeInHierarchy;
-            if (active && (selected != last || !lastActive))
+            if (selected != last)
             {
-                var selectable = selected.GetComponent<UnityEngine.UI.Selectable>();
-                if (selectable != null && selectable.isActiveAndEnabled && Plain(selectable.GetType()))
-                {
-                    selectable.OnSelect(new UnityEngine.EventSystems.BaseEventData(events));
-                    if (++Resynced <= 20) Debug.Log("RUB_UISELECT " + Hierarchy.Full(selected.transform) + (lastActive || last != selected ? "" : " (became active)"));
-                }
+                lastSelectable = selected == null ? null : selected.GetComponent<UnityEngine.UI.Selectable>();
+                if (lastSelectable != null && !Plain(lastSelectable.GetType())) lastSelectable = null;
+            }
+            UnityEngine.UI.Selectable selectable = lastSelectable;
+            bool ready = selectable != null && selectable.isActiveAndEnabled && selectable.IsInteractable();
+            if (ready && (selected != last || !lastReady))
+            {
+                selectable.OnSelect(new UnityEngine.EventSystems.BaseEventData(events));
+                if (++Resynced <= 20) Debug.Log("RUB_UISELECT " + Hierarchy.Full(selected.transform) + (selected != last ? "" : " (became interactable)"));
             }
             last = selected;
-            lastActive = active;
+            lastReady = ready;
         }
 
         static bool Plain(Type type)
