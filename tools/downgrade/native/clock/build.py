@@ -29,7 +29,7 @@ from common import TARGET, WORK, editor_data, setting  # noqa: E402
 # The junctions resolved (a worktree's or a build snapshot's work/ is the main checkout's), and the sources compiled
 # from copies in OUT/src: the module holds its own path and psp2snc's names of file-local symbols hash the source's,
 # so every checkout makes the same bytes (infra3).
-OUT = Path(os.path.realpath(WORK)) / 'native' / 'clock'
+OUT = Path(os.environ['RUB_NATIVE_OUT']) if os.environ.get('RUB_NATIVE_OUT') else Path(os.path.realpath(WORK)) / 'native' / 'clock'  # bugs (5): a test plugin elsewhere
 # The SDK setup.py installs (SCE_PSP2_SDK_DIR, read from the registry when this shell lacks it).
 SDK = Path(setting('SCE_PSP2_SDK_DIR') or r'C:\vitasdk\PSVITA\sdk')
 BIN = SDK / 'host_tools' / 'build' / 'bin'

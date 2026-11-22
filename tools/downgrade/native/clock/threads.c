@@ -173,3 +173,50 @@ PRX_EXPORT int RubSyncName(int uid, int waitType, char *name)
 	name[SCE_UID_NAMELEN] = 0;
 	return result;
 }
+
+/* -rub-native-stall (bugs (5)): a watchdog on a native thread. Every managed thread (the -rub-stall-dump
+   watchdog, RUB_THREADS, the log writer) stopped with Ghost's main thread, so a managed watchdog never
+   fires there; this one isn't the collector's to stop. RubCompat calls RubWatchFrame once a frame;
+   once RubWatchStart(ms) has run, ms without a frame write to address 0x10: a data abort, and the
+   core dump has every thread's stack and wait. */
+static volatile int s_watchFrames;
+static volatile int s_watchLimitMs;
+
+PRX_EXPORT int RubWatchFrame(void)
+{
+	return ++s_watchFrames;
+}
+
+static int RubWatchThread(SceSize argSize, void *argBlock)
+{
+	int last = -1, still = 0, now;
+	(void)argSize;
+	(void)argBlock;
+	for (;;)
+	{
+		sceKernelDelayThread(100000);
+		now = s_watchFrames;
+		if (now != last)
+		{
+			last = now;
+			still = 0;
+			continue;
+		}
+		still += 100;
+		if (still >= s_watchLimitMs) *(volatile int *)0x10 = still;
+	}
+	return 0;
+}
+
+/* Starts the watchdog: ms without a RubWatchFrame call crashes the process. The thread's UID or the
+   system's error. */
+PRX_EXPORT int RubWatchStart(int ms)
+{
+	SceUID thread;
+	int result;
+	s_watchLimitMs = ms;
+	thread = sceKernelCreateThread("RubWatchdog", RubWatchThread, 64, 0x1000, 0, 0, NULL);
+	if (thread < 0) return thread;
+	result = sceKernelStartThread(thread, 0, NULL);
+	return result < 0 ? result : thread;
+}

@@ -21,6 +21,12 @@ using UnityEngine;
 //   -rub-blend nograb|game        nograb: the replacements (PS Vita default); game: the GrabPass shaders
 //   -rub-blend-gains <b> <d>      Overlay's gains above and below mid grey (default 0.9 1)
 // Each replacement made logs a RUB_BLEND line.
+// Normal on a particle system, on every platform and with either -rub-blend (bugs (5)): the game asks for
+// Shader.Find("Legacy Shaders/Particles/Additive"), Unity 6's name of the built-in Particles/Additive (fileID 200).
+// Unity 2018.2's unity_builtin_extra names that shader "Particles/Additive", so the find came back null and
+// new Material(null) threw ArgumentNullException (shader) at every EyesTreeLevel load
+// (Scene_Particle_DustInAir_Particle_Main, the game's only Normal blend effect), and the effect's OnEnable stopped
+// there. Replace gives the effect the same built-in shader under its 2018.2 name.
 // Part of RubCompat; see Compat2018.cs.
 namespace RubCompat
 {
@@ -99,6 +105,7 @@ namespace RubCompat
         public static Material Replace(int objectType, int renderMode, int blendMode)
         {
             if (!installed) Install(ProbeFiles.Args);
+            if (blendMode == 0 && objectType == ParticleDefault) return NormalParticles();
             if (!on || blendMode <= 0 || blendMode >= Modes.Length || objectType < 0 || objectType >= ObjectTypes.Length) return null;
             float up, down;
             string shaderName = ShaderFor(objectType, blendMode, out up, out down);
@@ -120,6 +127,18 @@ namespace RubCompat
             }
             if (shared) cached[key] = material;
             return material;
+        }
+
+        // The game's Normal particle material (BlendMaterials.GetMaterial: new Material(Shader.Find("Legacy Shaders/Particles/Additive"))
+        // with HideAndDontSave), on the shader's 2018.2 name; null (the game's own code) when the Unity 6 name resolves.
+        static Material NormalParticles()
+        {
+            if (Shader.Find("Legacy Shaders/Particles/Additive") != null) return null;
+            Shader shader = Shader.Find("Particles/Additive");
+            if (logged.Add(ParticleDefault * 64))
+                Debug.Log("RUB_BLEND ParticleDefault/Normal -> " + (shader == null ? "Particles/Additive MISSING, the game's" : "Particles/Additive (2018.2's name of Legacy Shaders/Particles/Additive)"));
+            if (shader == null) return null;
+            return new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
         }
     }
 }
