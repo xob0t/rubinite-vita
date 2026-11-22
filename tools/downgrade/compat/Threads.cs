@@ -18,7 +18,7 @@ using UnityEngine;
 //                            no list of a process's threads for applications, so the probe looks up every odd UID in
 //                            0x40010001-0x4008ffff once at start and again each minute (about half a second, off the main
 //                            thread). PS Vita only.
-//                            When the main thread hasn't rendered a frame since the last sample (a hang), it also writes
+//                            When the main thread hasn't rendered a frame for 2 s (a hang), it also writes
 //                            RUB_STALL lines straight into the log (ProbeFiles.Direct, not Debug.Log): every thread's
 //                            status, wait type and wait object, and the object's kind, name, owner thread and waiters
 //                            (mutex, lightweight mutex, semaphore, event flag, condition), to find who holds what.
@@ -72,7 +72,8 @@ namespace RubCompat
         [DllImport("__Internal")] static extern int sceKernelGetEventFlagInfo(int uid, byte[] info);
         [DllImport("__Internal")] static extern int sceKernelGetCondInfo(int uid, byte[] info);
 
-        static volatile int frames;
+        static long lastFrameTicks;  // Stopwatch ticks of the main thread's last onBeforeRender
+        static readonly System.Diagnostics.Stopwatch frameClock = System.Diagnostics.Stopwatch.StartNew();
 
         internal static void Install(string[] args)
         {
@@ -93,7 +94,7 @@ namespace RubCompat
                 Debug.Log("RUB_THREADS PS Vita only");
                 return;
             }
-            Application.onBeforeRender += () => frames++;
+            Application.onBeforeRender += () => Interlocked.Exchange(ref lastFrameTicks, frameClock.ElapsedTicks);
             var thread = new Thread(Run) { IsBackground = true, Name = "RubThreads" };
             thread.Start();
         }
@@ -141,17 +142,16 @@ namespace RubCompat
                 double lastTime = clock.Elapsed.TotalSeconds;
                 double lastScan = lastTime;
                 Sample(uids, seen, null, 0);
-                int lastFrames = frames;
                 while (true)
                 {
                     Thread.Sleep((int)(every * 1000));
                     double now = clock.Elapsed.TotalSeconds, span = now - lastTime;
                     var lines = new List<KeyValuePair<double, string>>();
                     Sample(uids, seen, lines, span);
-                    int framesNow = frames;
-                    bool stalled = framesNow == lastFrames;
-                    lastFrames = framesNow;
-                    if (stalled) Stalled(uids, seen, lines);
+                    long last = Interlocked.Read(ref lastFrameTicks);
+                    double since = last == 0 ? 0 : (frameClock.ElapsedTicks - last) / (double)System.Diagnostics.Stopwatch.Frequency;
+                    bool stalled = since >= 2.0;  // no frame for 2 s: Debug.Log may block behind the main thread
+                    if (stalled) Stalled(uids, seen, lines, since);
                     lines.Sort((a, b) => b.Key.CompareTo(a.Key));
                     var line = new StringBuilder("RUB_THREADS % of one core over ").Append(span.ToString("F1", Inv)).Append(" s:");
                     double total = 0;
@@ -163,6 +163,7 @@ namespace RubCompat
                     line.Append(" | all threads ").Append(total.ToString("F0", Inv)).Append('%');
                     if (stalled) ProbeFiles.Direct(line.ToString());
                     else Debug.Log(line.ToString());
+                    if (stalled) { lastTime = now; continue; }  // RUB_CORES and the rescan log through Debug.Log
                     sys = new SystemInfo { size = 0x48 };
                     if (sceKernelGetSystemInfo(ref sys) == 0)
                     {
@@ -196,9 +197,9 @@ namespace RubCompat
         }
 
         // A hang: each thread's state and what it waits on, straight into the log.
-        static void Stalled(List<int> uids, Dictionary<int, Seen> seen, List<KeyValuePair<double, string>> busy)
+        static void Stalled(List<int> uids, Dictionary<int, Seen> seen, List<KeyValuePair<double, string>> busy, double since)
         {
-            ProbeFiles.Direct("RUB_STALL the main thread rendered no frame for " + every.ToString("F0", Inv) + " s; threads (status, wait type, wait object):");
+            ProbeFiles.Direct("RUB_STALL the main thread rendered no frame for " + since.ToString("F1", Inv) + " s; threads (status, wait type, wait object):");
             var info = new ThreadInfo();
             var names = new Dictionary<int, string>();
             foreach (int uid in uids)

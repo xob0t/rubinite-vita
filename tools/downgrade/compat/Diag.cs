@@ -191,7 +191,8 @@ namespace RubCompat
                 if (started == 0) continue;
                 double seconds = (clock.ElapsedTicks - started) / (double)System.Diagnostics.Stopwatch.Frequency;
                 if (seconds < stallDump || frameStartTime < stallAfter) continue;
-                Debug.Log("RUB_STALL_DUMP a frame has taken " + seconds.ToString("F1") + " s: crashing for a dump");
+                // Not Debug.Log: a hung main thread may hold a lock Unity's logging needs (bugs (5): the dump never came).
+                ProbeFiles.Direct("RUB_STALL_DUMP a frame has taken " + seconds.ToString("F1") + " s: crashing for a dump");
                 ProbeFiles.Flush(3000);  // the queued lines, before the crash loses them
                 System.Runtime.InteropServices.Marshal.WriteInt32(new IntPtr(16), 0);  // unmapped: a data abort
                 Environment.FailFast("RubCompat stall dump");
