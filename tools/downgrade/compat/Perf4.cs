@@ -77,8 +77,9 @@ using UnityEngine.SceneManagement;
 //                            is still active in the hierarchy the answer is the same without the walk; otherwise it walks
 //                            again (rewriter CachedCanvasGraphic). Same result every frame.
 //   -rub-cine-late on|off    The game's CinemachineBrains use SmartUpdate: besides LateUpdate they update after every physics
-//                            step (AfterPhysics, 0.6 ms a frame in Ghost's fight on the console). With on, every 2 s the
-//                            brains in memory get m_UpdateMethod LateUpdate (once a frame), the game's value back when off.
+//                            step (AfterPhysics, 0.6 ms a frame in Ghost's fight on the console). With on, 1 s and 5 s after
+//                            each scene load the brains in memory get m_UpdateMethod LateUpdate (once a frame), the game's
+//                            value back when off.
 //                            The player's body interpolates; with the auto step a body moves about once a frame anyway.
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
@@ -142,6 +143,12 @@ namespace RubCompat
             canvasCache = RubFlags.Value(args, "-rub-canvas-cache", "off", "off") == "on";
             cineLate = RubFlags.Value(args, "-rub-cine-late", "off", "off") == "on";
             cineManaged = cineLate;
+            SceneManager.sceneLoaded += (scene, mode) =>
+            {
+                if (!cineManaged) return;
+                nextCine = Time.realtimeSinceStartup + 1f;
+                cineSecond = Time.realtimeSinceStartup + 5f;
+            };
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -485,7 +492,7 @@ namespace RubCompat
         static FieldInfo brainMethod;
         static System.Type brainType;
         static bool brainLooked;
-        static float nextCine;
+        static float nextCine, cineSecond;
         static readonly Dictionary<int, object> brainOriginal = new Dictionary<int, object>();
 
         static void CineApply()
@@ -515,9 +522,13 @@ namespace RubCompat
 
         static void Tick()
         {
-            if (cineManaged && Time.realtimeSinceStartup >= nextCine)
+            // 1 s and 5 s after each scene load only: Object.FindObjectsOfType walks every object (34,864 in PlagueRoot), and
+            // every 2 s it cost 1-8 ms a frame on average (perf4-30-all-v13's PostLateUpdate.PlayerSendFrameStarted, where
+            // Application.onBeforeRender runs)
+            if (cineManaged && nextCine > 0f && Time.realtimeSinceStartup >= nextCine)
             {
-                nextCine = Time.realtimeSinceStartup + 2f;
+                nextCine = cineSecond;
+                cineSecond = 0f;
                 CineApply();
             }
             if (poolBudgetMs > 0f) PoolTick();
