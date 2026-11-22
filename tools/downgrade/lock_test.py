@@ -62,6 +62,17 @@ class Locks(unittest.TestCase):
         self.assertEqual(lock.take('pc-build', 'publisher', 0), 0)
         self.assertEqual(lock.take('vita-build', 'writer', 0), lock.NOT_TAKEN)
 
+    def test_run_supervises_command_and_releases(self):
+        script = (
+            "import sys; sys.path.insert(0, 'tools/downgrade'); import lock; "
+            "from pathlib import Path; lock.WORK = Path(sys.argv[1]); "
+            "sys.exit(lock.run('pc-build', 'test wrapper', 0, [sys.executable, '-c', "
+            "'import os; assert os.environ.get(\"RUB_LOCK\") == \"pc-build\"; raise SystemExit(9)']))"
+        )
+        command = [sys.executable, '-c', script, str(self.folder)]
+        self.assertEqual(subprocess.run(command, timeout=10, check=False).returncode, 9)
+        self.assertFalse(lock.path('pc-build').exists())
+
     def test_waiter_precedes_new_taker_in_other_process(self):
         self.assertEqual(lock.take('pc-build', 'initial', 0), 0)
         # Force the registered waiter to remain between polls when we release the initial holder.
