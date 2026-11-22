@@ -37,8 +37,9 @@ using UnityEngine.SceneManagement;
 // -rub-fmod-cost only the cost.
 // Probes for the Ghost console crash (bugs (5)), both off unless given: -rub-fmod-silent loads the clips as usual but
 // starts no voice; -rub-fmod-noload loads no clip either (no sound at all).
-// -rub-fmod-stream-gap <s>: an instance started within s seconds of the event's previous instance opens no streamed
-// voice (its in-memory voices play). Ghost's bow puppet lights FireOnGround objects whose emitters start
+// -rub-fmod-stream-gap <s>: for 3D events (never music): an instance started within s seconds of the event's previous
+// instance opens no streamed voice (its in-memory voices play), and an instance restarts a streamed clip at most once
+// every s seconds. Ghost's bow puppet lights FireOnGround objects whose emitters start
 // GP_Puppet_Item_Fire_Loop_Space over and over (maxInstances 4, the oldest stolen): ~40 voice starts a second, among
 // them two streamed MP3 clips seeked 0.5-1.9 M samples in.
 

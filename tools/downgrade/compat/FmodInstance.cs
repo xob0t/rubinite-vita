@@ -28,7 +28,8 @@ namespace RubCompat
 
         bool released, paused, effectivePaused, started, virtualVoices, stopping, fading, resuming;
         float gain = 1f, audibleGain = 1f, pan, distance;
-        bool noStreams;  // -rub-fmod-stream-gap: started right after another instance of its event
+        bool noStreams;  // -rub-fmod-stream-gap: started right after another instance of its (3D) event
+        Dictionary<int, float> streamStarts;  // -rub-fmod-stream-gap: when this instance last started each streamed clip
         float[] parameters = new float[0];
         bool[] active = new bool[0];
         double[] spawnAt = new double[0];        // scatterers' next sound
@@ -173,7 +174,8 @@ namespace RubCompat
             if (started) Finish(true);
             float time = Time.realtimeSinceStartup;
             if (data.cooldown > 0f && time - Event.LastStart < data.cooldown) return;  // FMOD skips it
-            noStreams = FmodRuntime.StreamGap > 0f && time - Event.LastStart < FmodRuntime.StreamGap;  // -rub-fmod-stream-gap
+            noStreams = FmodRuntime.StreamGap > 0f && data.is3D && time - Event.LastStart < FmodRuntime.StreamGap;  // -rub-fmod-stream-gap
+            if (streamStarts != null) streamStarts.Clear();
             Event.LastStart = time;
             // FMOD's default stealing for an event at its instance limit: the oldest instance stops.
             if (data.maxInstances > 0)
@@ -919,10 +921,18 @@ namespace RubCompat
             if (loop && frames > 0) sample %= frames;
             else if (sample >= frames - MinVoice * clip.frequency / Rate) return;
             bool stream = clipData.stream;
-            if (stream && noStreams)
+            if (stream && FmodRuntime.StreamGap > 0f && Event.Data.is3D)
             {
-                FmodRuntime.StreamHeld(Event, leaf.clip);
-                return;
+                // -rub-fmod-stream-gap (3D events only, so music is never held): no streamed voice for an instance
+                // started right after another, nor a streamed clip restarted by the same instance within the gap.
+                float wall = Time.realtimeSinceStartup, last;
+                if (noStreams || streamStarts != null && streamStarts.TryGetValue(leaf.clip, out last) && wall - last < FmodRuntime.StreamGap)
+                {
+                    FmodRuntime.StreamHeld(Event, leaf.clip);
+                    return;
+                }
+                if (streamStarts == null) streamStarts = new Dictionary<int, float>();
+                streamStarts[leaf.clip] = wall;
             }
             FmodVoice voice = FmodRuntime.Allocate(stream, gain * Mathf.Pow(10f, db / 20f));
             if (voice == null) return;
