@@ -360,8 +360,11 @@ namespace RubCompat
         // named as a light. Not under a Canvas (the HUD), not a particle system (attacks' flashes).
         static bool IsGlow(Renderer r, string shader)
         {
-            if (!(r is SpriteRenderer) || r.gameObject.layer == 5) return false;
             string name = r.name;
+            // render's static sprite meshes of glows (Nestling's 211 candle glows: RubStatic_Light)
+            if (r is MeshRenderer && name.StartsWith("RubStatic_") && !Contains(name, "mask"))
+                return Contains(name, "light") || Contains(name, "glow") || Contains(name, "fade");
+            if (!(r is SpriteRenderer) || r.gameObject.layer == 5) return false;
             bool named = Contains(name, "light") || Contains(name, "glow") || Contains(name, "fade_circle") || Contains(name, "FadeCircle");
             if (!named || Contains(name, "mask")) return false;  // masks: the scene transition's (TransitionObj/MaskCamera), the lights'
             for (Transform t = r.transform.parent; t != null; t = t.parent)
@@ -577,7 +580,7 @@ namespace RubCompat
                          name.StartsWith("LightParticle") || name.StartsWith("LigjtParticle") || Contains(name, "Ambient");
             if (!named) return false;
             for (Transform t = ps.transform; t != null; t = t.parent)
-                if (t.name.EndsWith("(Clone)") || t.name.StartsWith("Objectpool")) return false;
+                if (t.name.EndsWith("(Clone)") || t.name.StartsWith("Objectpool") || Contains(t.name, "Fire")) return false;  // a burning hazard's
             return true;
         }
 
