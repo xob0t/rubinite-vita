@@ -71,7 +71,7 @@ Results from two requests are on two builds unless their `build` is the same.
    Then it saves the log to `work/console-results/<name>/<run>.log`, quits the game and clears the launch flags.
 5. Battery: before each run, under 30 % (`--min-battery`), it stops and posts "charge the console" in the Log.
 6. Checks for a frame summary of each requested scene, load and scene timeouts, and enough measured frames.
-   Fight runs verify the target was in reach (< 10) for at least 80 % of the fight and compare each target's HP with its own starting HP.
+   Fight runs verify the target was in reach (< 10) for at least 80 % of the fight and compare each target's HP with its own starting HP; the level boss's `bosshp=` falling counts too (the bot fighting a part: PlagueRoot's snakes count PlagueRootCore down).
    The log must be free of game errors and show that the requested flags and A/B sets took effect.
    The game's speed too (timing, `compat/GameSpeed.cs`): the scene's and each A/B set's `speed=` (game seconds per real second at time scale 1) within 1 +- 0.03, and `speed=` present at all when the run has a setting that can change it ([performance.md](performance.md#measurement-protocol), rule 9). The tables get a game speed column.
    A run that fails a check is marked invalid in the table, with the reason; it is kept, not rerun.
