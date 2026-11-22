@@ -951,6 +951,11 @@ namespace RubCompat
         void Walk()
         {
             float t = now - phaseSince;
+            if (SpeedRef.On)  // timing: -rub-speedtest, straight runs measured against the player's movement data
+            {
+                stick = SpeedRef.Stick(player, t);
+                return;
+            }
             int leg = (int)(t / 2.5f);
             float y = leg % 2 == 1 ? (leg % 4 == 1 ? 0.4f : -0.4f) : 0f;
             stick = new Vector2(leg % 2 == 0 ? 1f : -1f, y).normalized;

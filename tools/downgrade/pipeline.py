@@ -360,6 +360,8 @@ COMPAT_SOURCES = [
             'Phases',
             # timing: game time against the process and real-time clocks in each heartbeat.
             'GameSpeed',
+            # timing: -rub-speedtest, the player's run speed per real second against her movement data.
+            'SpeedRef',
             'TextCore',
             'Unity6',
             # FMOD Studio on Unity's audio (docs/audio.md): FMOD for Unity's P/Invokes call FmodNative.
