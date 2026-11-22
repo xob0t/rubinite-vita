@@ -776,6 +776,204 @@ The fight adds 2D physics (idle 0.5-0.7 ms), doubles Update in Nestling and Eyes
 - render's `-rub-grass-share` never ran on the console: Render.cs looked the grass type up in Assembly-CSharp-firstpass, which on the PS Vita is Recovered.Firstpass. Fixed 10:12 (Beast's Update 5.9 -> 5.2 ms on the console).
 - Nestling's burning system is small: 8 particles; its 3 birth sub-emitters' objects are off in the prefab (0 particles); it is the level's only playing particle system. The Windows player never burns (autoplay), so the collapse never showed there; Vita3K doesn't model the GPU's cost, so it shows only a mild slowdown.
 
+## Round 4: the fights' frame under fight load (perf4)
+
+All numbers here come from fights the bot plays (`-rub-autoplay -rub-god`), unless marked otherwise.
+The baseline is the console's fight table on the build of 18:15 (docs/status.md, 'Fight load (console)'), to be re-measured on the 19:49 build with root motion.
+
+### Where a fight's frame goes (console, 18:15 build, the late fight's `-rub-phases`, ms a frame)
+
+| Step | Ghost | Beast | Nestling | EyesTree | PlagueRoot | Hub (walking) |
+| --- | --- | --- | --- | --- | --- | --- |
+| total | 38.1 | 34.4 | 36.0 | 55.1 | 72.0 | 31.5 |
+| FinishFrameRendering | 9.3 | 9.6 | 7.9 | 15.7 | 16.2 | 8.4 |
+| Update scripts | 7.8 | 5.4 | 7.0 | 9.6 | 12.1 | 6.0 |
+| Physics2DFixedUpdate | 2.4 | 2.7 | 3.7 | 6.6 | 16.0 | 3.2 |
+| Director animation (Begin + End) | 4.7 | 3.4 | 6.0 | 7.8 | 7.7 | 1.6 |
+| LateUpdate scripts | 2.4 | 2.6 | 2.7 | 3.3 | 3.0 | 2.6 |
+| PlayerUpdateCanvases | 3.1 | 3.4 | 2.1 | 2.5 | 2.5 | 2.1 |
+| UpdateAllRenderers + RectTransform | 2.7 | 2.3 | 2.2 | 2.8 | 3.6 | 2.4 |
+
+PlagueRoot's Physics2D isn't steady: it swings between 7 and 31 ms a frame with the boss's cycle, while FixedUpdate scripts run about 4 times a frame (1.2 ms).
+
+### The physics world is small; the step count is what costs
+
+On Windows (`-rub-physics-report`, PlagueRoot under the bot) the fight has 1 dynamic body (the player), 21-27 kinematic ones (PlagueRoot's segments, all interpolated), 14-60 active colliders (the segments' 22 circles and 21 boxes come and go as it dives), 20-97 trigger contacts and no solid ones.
+The game's hit tests don't need contacts: `Collider2D.Overlap` with a layer mask (ColliderTrigger, BloodMist, GrabAttackCollider, InhalationArea, ApostleNode.Attack2), and Raycast, CircleCast and BoxCast with masks. Only six game scripts and OnColliderListener get trigger or collision messages, and nothing calls IsTouching or GetContacts.
+So a step's cost on the console (2-7 ms in PlagueRoot) is per-step overhead, not contacts, and the levels' fixed step multiplies it: 0.016 s, so a 40-70 ms frame runs 2.5-4.4 steps, which makes the frame longer, and so on.
+On the throttled Windows player the same spiral reaches 7 or more steps a frame.
+
+### Flags (compat/Perf4.cs, rewriter/Perf4.cs, compat/FrameCosts.cs)
+
+| Flag | What | PS Vita default |
+| --- | --- | --- |
+| `-rub-fixed-step game\|60\|<hz>\|auto` | TimeScaleManager's step (FrameCosts, rewriter RouteFixedStep). auto: the frame time's moving average (1/8 of each new frame), between 0.016 s and 1/30 s, so a slow fight runs about one step a frame and the game's time keeps pace; at 60 fps it is the game's 0.016 s; the project's 0.333 s maximum delta stays (timing measured that `-rub-max-step 0.1` loses game time on frames over 100 ms) | auto (console: physics -2.8 to -3.4 ms, PlagueRoot -12.4, at 30 fps) |
+| (rewriter ScaleStepCounters) | the windows the game counts in steps keep their game time at any step: DashAction's perfectDashFrameCount, AimingAction's exit and enter counts, BeastThrowRock's hitPlayerFrame, GrabProjectile's checkingFrame, HighSpeedTrigger's and PerfectDodgeAction's frame counters (`+1` becomes `+FrameCosts.StepTicks()`, the step in 0.016 s units with the fraction carried over), and the 4-step WaitForFixedUpdate loops in PlayerCore.CheckHurtPerfectDodgeTime and GrabAttackCollider. 1 at the game's step: no change unless the step changes | always (no effect at the game's step) |
+| `-rub-physics-prune on\|off` | the layer collision matrix cut to the pairs anything uses: solid against a dynamic (or full-kinematic) solid, or a side with a trigger/collision message receiver or an effector; looked at over every collider in memory 1 s and 4 s after a load, then every 10 s; a pair once needed is put back | off, until measured |
+| `-rub-physics-interp off\|game` | no Rigidbody2D interpolates (PreUpdate.Physics2DUpdate 0.6-1.4 ms in the fights); with the auto step a body moves about once a frame anyway | game, until measured |
+| `-rub-physics-iter v,p` | Physics2D velocity and position iterations (the game's 8,3) | game |
+| `-rub-physics-mt-jobs n` | with `-rub-physics-mt on`: the job options' per-job counts, so a small world reaches both workers | game |
+| `-rub-ui-split on\|off`, `-rub-ui-split-share <pct>` | each UGUI graphic dirty on more than pct (30) percent of the frames of a 3 s window gets a nested Canvas (one draw call more), so its rebuild doesn't rebuild its root canvas's batch | off, until measured |
+| `-rub-physics-report <s>` (probe) | steps per frame, bodies, colliders, contacts by layer pair and object, colliders rebuilt in a frame (static ones that moved, a body's that moved against it) | |
+| `-rub-ui-dirty <s>` (probe) | UGUI's graphic and layout rebuild queues each frame, by root canvas and element (`(anim)`: under an enabled Animator) | |
+| `-rub-animators <s>` (probe) | enabled Animators (visible, culling and update modes, by controller) and playing PlayableDirectors | |
+
+### What the UI rebuilds in a fight (Windows, `-rub-ui-dirty`, Beast under the bot)
+
+BossUI's damage trail (`Value_Mask/Value_After`) is dirty on 31-60 % of the frames, its animated frame pieces (`Dec_Frame_L/R`) on 21-39 %, its HP value on 13-25 %; eight bars on the root canvas `Canvas` on 59-65 %; PlayerUI's trail on 12 %.
+Every one of them sits under an enabled Animator, and a dirty graphic makes its whole root canvas rebuild its batch.
+In the cutscene before the fight nothing is dirty.
+
+### Console results so far (19:49 build, bot fighting)
+
+The 19:49 build (root motion on) is the new baseline (rubinite-critical (5), work/crit5/c5-ap*.log, `RUB_FRAMES fight`):
+
+| Fight | fps | ms | p95 | p99 | worst | frames over 33 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| BeastLevel | 27.4 | 36.5 | 47.2 | 68 | 911 | 28.5 % |
+| NestlingLevel | 21.4 | 46.8 | 60.7 | 92 | 3124 | 59.8 % |
+| EyesTreeLevel | 19.1 | 52.3 | 68.8 | 160 | 1620 | 97.3 % |
+| PlagueRootLevel | 13.6 | 73.5 | 130 | 180 | 379 | 100 % |
+
+On this build the bosses leave the arena (root motion carries them through the walls: emu (4), 21:15), so a run's fight frames are partly a boss far away. `work/perf4/fightq.py` counts the RUB_AUTOPLAY beats with the target within 8 units: on the 18:15 build 85-100 % in every fight; on 19:49 Ghost 83 %, Beast 34 %, Nestling 51 %, EyesTree 96 %, PlagueRoot 85 %, F1 26 %, F2 41 %. The Beast and Nestling rows and F1/F2 below are therefore rough; EyesTree and PlagueRoot stand. perf4's batch runs every fight with `-rub-root-motion off` and a baseline of its own.
+
+Physics in Nestling's fight, against that baseline:
+
+| Run | ms | p95 | p99 | worst | over 33 ms | Physics2DFixedUpdate |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline | 46.8 | 60.7 | 92 | 3124 | 59.8 % | 3.9-4.7 ms |
+| F1 `-rub-physics-mt on` | 46.8 | 63.7 | 95 | 755 | 83.0 % | 10.2-12.5 ms: the job hand-off costs more than the step; stays off |
+| F2 `-rub-max-step 0.034` | 39.5 | 55.0 | 73 | 646 | 45.3 % | 3.4-4.4 ms: the gain is the catch-up after spikes |
+
+`-rub-max-step 0.034` slows the game's time on every frame over 34 ms, most fight frames now, so it can't be the default as it is.
+`-rub-fixed-step auto -rub-max-step 0.1` keeps the game's time down to 10 fps and bounds the catch-up to 3 steps of at most 1/30 s; it is in the batch below.
+The console's battery went flat at 20:42 during F3 (Nestling at 166 MHz); F3-F6 and everything after wait for it.
+
+### Checked on Vita3K and Windows (no timings)
+
+- Beast, bot fighting, `-rub-ui-split on`: BossUI's damage trail, HP value and two animated frame pieces and the seven bars on the root `Canvas` got canvases of their own; the boss bar, the player bar and the aiming arc draw as without the split (work/perf4/emu/beast-off, beast-split2).
+- PlagueRoot, bot fighting, auto step + max-step 0.1 + no interpolation + pruning + split: 74 bodies' interpolation off, the prune cut and put back pairs as the scene loaded (Projectile and VisionBlocked pairs stay cut), the bot damages the body, no exception; the black discs around the boss are bug [G] (the Distortion_NamedGrab ripples drawn opaque; `-rub-ripple-grab off`, bugs (3)), the same in autoplay's run without these flags.
+- The rewritten step counters read `player.perfectDashFrameCount += FrameCosts.StepTicks();` and `for (int i = 0; i < Attr.perfectDodgeFrameInHurtStart; i += FrameCosts.StepTicks())` (ilspy of work/perf4/assemblies).
+- PlagueRoot's contacts (Vita3K, `-rub-physics-report`): 46-68 trigger contacts between the 22 segment BodyColliders and three arena-wide Default triggers (CameraCollider, Run_GroundCollider, InArea_Detec); Default has message receivers, so the per-layer prune keeps them. Few colliders rebuild (8 in a sampled frame, the player's when she flips).
+
+### The first target: a steady 30 fps
+
+The user's near-term target is a steady 30 fps in every fight (p95 under 33 ms), then 60.
+The game has a Half V-Sync mode: `DataSaver.ApplyFrameRateMode` sets `QualitySettings.vSyncCount` 1 for VSync, 2 for HalfVSync, or 0 and a `targetFrameRate`.
+`-rub-fps 30` (compat/Perf4.cs) holds vSyncCount 2 whatever the save says, checked every frame; `-rub-fps 30t` holds vSyncCount 0 and targetFrameRate 30, in case the PS Vita player ignores vSyncCount 2; `-rub-fps 60` holds 1.
+Vita3K honours vSyncCount 2 (Ghost's fight frame median 34.3 ms with it); the console is to say.
+
+At a steady 30 fps `-rub-fixed-step auto` runs exactly one physics step a frame, where the levels' 0.016 s step now runs 2.4-4.4.
+From the 18:15 console phases (physics a frame divided by steps a frame), a step costs about 1.0 ms in Ghost, 1.3 in Nestling, 1.9 in EyesTree and 3.6 in PlagueRoot, so at 30 fps the auto step saves about 1.4, 2.6, 4.7 and 12.4 ms (estimates).
+That alone brings no fight's p95 under 33 ms: script Update (8-12 ms), the Director's animation (3.4-7.8 ms) and rendering (8-16 ms) are next.
+
+### The game's own Switch cuts
+
+The PC build keeps the game's Switch optimisations as classes whose switch, `IsSwitchRuntime`, is a false constant, so the compiler left some of them empty.
+Those that bear on the fights' frame:
+
+| Class | Where | What it did on the Switch | Here |
+| --- | --- | --- | --- |
+| SwitchFocusBarThrottle | every focus item (3 Animators each; 9 items in EyesTree's fight, 27 of its 43-52 enabled Animators) | turns the ring Animator off and evaluates it by hand only when the ring's state or fill changes (1/64 steps, at most every second frame); FocusItem already leaves the alpha it owns to it | `Attach` returned null; rewriter RestoreSwitchCuts makes it add the throttle again: `-rub-focus-throttle on`, the PS Vita default |
+| SwitchAnimatorIdleSleep | EyesTreeLevel's 176 TreeRoot parts | a part's Animator off while it rests in its 0-length idle pose; TreeRootLine wakes them (`Wake(hold: true)`) before they move | LateUpdate was empty; it now calls `SwitchCuts.IdleSleep` with its fields: `-rub-idle-sleep on`, the PS Vita default (with the focus throttle: EyesTree's Director animation 7.0 -> 4.7 ms on the console) |
+| PlagueRootMaskCameraThrottle | PlagueRootLevel's PoisonGroundMaskCamera (content PoisonWater), ShadowInPlatformMaskCamera, ShadowInWaterMaskCamera | each mask camera draws every 5th frame (the scene's `switchUpdateInterval`), and not while its content is gone | LateUpdate was empty; it now calls `SwitchCuts.MaskThrottle`: `-rub-mask-throttle switch\|n` (one more frame when content goes, so the mask clears; again when the target texture changes) |
+| SwitchLowResFog | EyesTreeLevel (3), PlagueLevel (1) | the white fog particles drawn at 1/4 resolution into a texture | mostly stripped; not restored yet |
+| SwitchAnimatorHalfRate | nowhere in the scenes | | |
+
+Also on the list, not yet looked at: SwitchVolumeDofOff (6-9 per level), SwitchFullScreenLightMode and SwitchGrabJoinGroup (Ghost), SwitchGrabLightGroup (EyesTree), SwitchGrabLightShare (PlagueLevel).
+
+### Console: the physics step and the static cuts (perf4-30fps-v6, 2026-11-22)
+
+Module work/perf4v6/out (wt/perf4 2e60b45 = vita-port a559c47 + perf4) over builds/, root motion on with bugs (4)'s arena fix, the bot fighting; each fight in one boot with `-rub-ab vsync-count=1/2+fixed-step=game/auto+max-step=game/0.1 every 20`: A = 60 fps and the game's 0.016 s step, B = 30 fps (vsync 2), the auto step and a 0.1 s maximum delta.
+Per segment from the heartbeats inside it (work/perf4/abseg.py); Unity's unscaled clock against the wall clock was 1.000 in every fight and segment (work/perf4/gamespeed.py).
+
+| Fight | run | A ms (p95) | B ms (p95) | Physics2DFixedUpdate A / B | Director animation A / B | canvases A / B |
+| --- | --- | --- | --- | --- | --- | --- |
+| PlagueRoot | base | 84.9 (140) | 57.1 (99.4) | 20.7 / 8.3 | 10.3 / 5.6 | 2.9 / 2.3 |
+| PlagueRoot | cuts | 70.3 (120) | 57.0 (96.6) | 16.7 / 6.7 | 8.7 / 7.3 | 3.1 / 2.6 |
+| EyesTree | base | 54.3 (70.1) | 49.6 (56.8) | 6.9 / 3.5 | 7.0 / 6.2 | 2.9 / 2.2 |
+| EyesTree | cuts | 48.6 (62.2) | 47.8 (60.0) | 6.1 / 3.7 | 4.7 / 5.0 | 2.1 / 2.2 |
+| Nestling | base | 46.4 (62.7) | 43.7 (55.8) | 7.2 / 4.4 | 6.6 / 7.3 | 3.5 / 3.3 |
+| Nestling | cuts | 43.6 (67.8) | 42.2 (55.7) | 6.3 / 4.2 | 6.2 / 6.3 | 2.7 / 2.4 |
+| Beast | base | 38.3 (49.9) | 37.4 (43.4) | 4.8 / 3.0 | 3.3 / 3.0 | 3.2 / 3.3 |
+| Beast | cuts | 37.5 (48.0) | 38.0 (48.1) | 4.4 / 2.6 | 2.6 / 3.0 | 3.0 / 3.1 |
+| Ghost | cuts | 40.3 (48.9) | 37.0 (48.6) | 4.0 / 1.9 | 3.7 / 3.7 | 5.0 / 2.6 |
+
+"cuts" = `-rub-burn-idle on -rub-physics-prune on -rub-ui-split on -rub-focus-throttle on -rub-idle-sleep on -rub-mask-throttle switch`; base-ab's Ghost leg is missing from its log.
+The step count is the clear win: 2.8-3.4 ms of physics in EyesTree, Nestling and Beast and 12.4 ms in PlagueRoot at 30 fps, so `-rub-fixed-step auto` is the PS Vita default from a2950ed (with a 0.1 s maximum delta until d207437 dropped it: the timing agent found the console keeps real time under every one of these settings, game s per real s 0.996-1.007, except that a 0.1 s cap loses game time on frames over 100 ms).
+At vsync 2 a frame over 33.3 ms still waits for a third vblank, so where the rest of the frame is over 33 ms, part of the physics saving doesn't show in the frame time.
+The static cuts take EyesTree's Director animation from 7.0 to 4.7 ms (the focus-ring throttle and the TreeRoot idle sleep, both EyesTree's) and the canvases down 0.2-0.8 ms; the two runs are separate sessions, so about 2 ms either way is noise.
+
+### Where the fights stand at 30 fps (console, perf4-30-v9)
+
+`-rub-fps 30` (vsync 2) with perf4's PS Vita defaults, the bot fighting, 120 s of fight each, game speed 1.0; PlagueRoot's run lost reach (50 %) and Ghost's was too short:
+
+| Fight | fps | ms | p95 | Update | physics | Director | LateUpdate | canvases | rendering |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Beast | 27.1 | 36.9 | 48.8 | 6.1 | 3.3 | 3.1 | 2.8 | 2.8 | 11.2 |
+| Nestling | 23.4 | 42.8 | 59.5 | 9.2 | 4.5 | 6.4 | 3.9 | 2.6 | 9.0 |
+| EyesTree | 20.6 | 48.5 | 64.0 | 9.3 | 3.7 | 5.3 | 3.5 | 2.2 | 15.2 |
+| PlagueRoot (reach 50 %) | 16.8 | 59.6 | 110 | 10.8 | 6.9 | 7.4 | 3.4 | 2.7 | 14.3 |
+
+The p95 is 16 (Beast) to 31 ms (EyesTree) over 33 ms, PlagueRoot's about 77.
+
+### The scripts under fight load (console RUB_PROF, perf4-prof-v9 / -v11)
+
+The RUB_PROF modules time every frame method of the game under the bot (the timing adds its own cost, so the ranking, not the sum, is the point):
+
+| Script | Fight | ms a frame (calls) |
+| --- | --- | --- |
+| ColliderTrigger.Update | Nestling | 3.9-4.0 (90): the static fire and lava hazards' `Collider2D.Overlap`, every frame |
+| InControlManager.Update + PlayerActionSet.Update (PlayerAction.Update inside) | every scene, menus too | 1.5-2.0 (1 + 6, 105 actions) |
+| FocusItem.Update | EyesTree | 1.85-1.95 (6) |
+| CinemachineBrain.LateUpdate (+ AfterPhysics in Ghost) | every fight | 0.5-1.0 (+0.6) |
+| _2dxFX_GrassFX.Update | Beast, EyesTree | 0.6-0.7 (166-200), mostly Unity's call itself: the grass manager runs them |
+| CanvasIdleDisabler.LateUpdate | every scene | 0.17-0.45 (2-5) |
+| Combustion_Debuff.Update | every fight | 0.06-0.09 (the particle sync is cheap on the console) |
+
+Cuts for them, each off by default and each a `-rub-ab` switch (so one session measures it against its off state):
+
+| Flag | What |
+| --- | --- |
+| `-rub-hazard-every n` | a ColliderTrigger driven by a CombustionTrigger or NestlingLava runs its Overlap on every nth frame, staggered (rewriter ThrottleHazardTriggers); attack triggers keep every frame |
+| `-rub-no-keyboard on` | InControl's `KeyMapping.IsPressed` (an `Input.GetKey` or two for every keyboard binding of the 105 actions, every frame) returns false at once: the PS Vita has no keyboard, its pad is the port's own device (rewriter NoKeyboardReads) |
+| `-rub-focus-lite on` | FocusItem's wall raycast every 4th frame (it ran on "% 1": the Switch build's stagger compiled to 1) and its warning arrow's two transform writes only on change (rewriter LighterFocusItems) |
+| `-rub-canvas-cache on` | CanvasIdleDisabler remembers the active graphic it found; while that one is still active in the hierarchy the answer is the same without walking the canvas (rewriter CachedCanvasGraphic) |
+
+The update hub (`RUB_UPDATE_HUB=1`, memperf's) calls the many-instance classes' frame methods from one hub; ParallaxObject is out of its list, the only listed class with a game execution order (10800, from globalgamemanagers via exec_order.py), which a hub at order 0 would lose.
+Each was checked on Windows (0 exceptions, the bot fights, burning still lands with the hazard throttle) and the switches on Vita3K (every A/B set engaged); the console numbers come from perf4-cpu-ab and perf4-30-v11hub.
+
+### The object pools at a fight's start (`-rub-pool-spread`)
+
+`ObjectPooler.Init` builds the level's whole object pool in one frame as a fight scene starts: every pool's `maximumCount` objects are instantiated (each runs its Awake and OnEnable) and turned off.
+That is 275-739 objects a level (PlagueRoot 739, Ghost 626, Witch 545, Guardian 434, Beast 417, Master 406, Nestling 309, EyesTree 275), and on the console the frame that does it took about 3.7 s of the 6-9 s stall timing saw at BeastAppearCutscene.
+`-rub-pool-spread <ms>` (off by default; rewriter SpreadPoolInit routes Init's loop bound through `Perf4.PoolFirst` and its `poolDictionary.Add` through `Perf4.PoolAdd`) makes one object a pool in Init and the rest in the next frames, at most `<ms>` of each frame, into the same queues.
+A spawn that finds its queue empty meanwhile instantiates on the spot, which the game already does when a pool runs out.
+Windows Beast: 381 objects over 3 frames; Vita3K Beast at 25 ms: Init 1.28 s -> 0.13 s, the rest over 47-51 frames (2.7-2.8 s), the fight normal (reach 93 %, speed 0.999).
+
+### In-session switches (`-rub-ab`)
+
+compat/MultiRun.cs lists perf4's run-time switches next to the others: `fixed-step` (game, Hz or auto), `max-step`, `physics-iter`, `vsync-count`, and `focus-throttle`, `idle-sleep`, `burn-idle` (on/off; Perf4.AbSet: the game's `SwitchFocusBarThrottle.Enabled` and `SwitchAnimatorIdleSleep.GlobalEnabled`, which take over or release their Animators at once).
+The runner reads the switch names from the main checkout's MultiRun.cs, so a request can use the last three only once wt/perf4 is merged.
+
+### The main thread is the frame
+
+perf5's GPU split (console, bot fighting, GPU 222 against 166 MHz in the same session) found every fight bound by the main thread: 85-90 % busy, the render thread 17-22 %, the job workers 20-34 %; only Nestling has about 3 ms of GPU wait.
+`EarlyUpdate.UpdatePreloading` at about 5 ms a frame in PlagueRoot and Beast there is the runner's averaging, not loading in the fight: with `-rub-scenes` the bot is still fighting when the next scene loads, so the load's heartbeat counts fight frames and carries 175 ms of preloading a frame, and the summary averages every beat with fight frames equally (175.6 / 33 beats = 5.3 ms in Beast).
+In the fight beats themselves, and in single-scene runs, it doesn't show.
+
+### The burning debuff's particle sync (`-rub-burn-idle`)
+
+On Vita3K (RUB_PROF module, EyesTree under the bot) `Combustion_Debuff.Update` is 17.8-22.8 ms of the scripts' 25-32 ms a frame; the next script is FocusItem.Update at 1.2-1.4 ms (11 calls).
+The debuff sits on the player (GamePlayCore, every level) and the bosses; every frame nobody burns it calls `Clear()`, which reads its ParticleSystem's `isPlaying` and `particleCount`, and those wait for the particle jobs.
+`-rub-burn-idle on` (off by default: no gain on the console, where the render thread is idle; rewriter RouteBurnParticles, 3 sites) skips the two reads while the particle's object is inactive, the state `Clear()` leaves it in.
+On Vita3K (early fight beats, before the host got busy) Update fell from 27-31 to 5.6-6.5 ms, but `ParticleSystemBeginUpdateAll` rose from about 0 to 14-23 ms: the wait is for the render thread, and moves to the next particle sync; the frame went from 53-63 to 40-46 ms.
+The console decides (perf4-30fps-v6's burn-ab run). Other scripts that read particle state every frame, if it pays: SoundMatchParticle, PoisonSmoke, ParticleLimiter, DoThingMatchParticle, EllipseParticleCountControl.
+
+### Console requests
+
+The console queue (work/console-queue, docs/console-queue.md) has perf4-30fps-v6 (every fight in one boot, A/B every 20 s of 60 fps with the game's step against 30 fps with the auto step and a 0.1 s cap; with all perf4 cuts, without, and with only `-rub-burn-idle`), perf4-cuts-v6 (each cut alone) and perf4-prof (RUB_PROF under load), module work/perf4v6/out. Before the queue: perf4's CONSOLE REQUEST (20:08, module v3 21:08; work/perf4/batch-p4.sh, the module work/perf4/out over the 19:49 data, 17 runs): each fight with `-rub-fixed-step auto`, with pruning and the UI split, and with `-rub-max-step 0.1`; PlagueRoot also with `-rub-physics-iter 4,2`, without interpolation and with the three probes; Nestling with `-rub-animator-half NestlingLava`.
+
 ## Threads
 
 What runs beside the main thread on the PS Vita, and what could move off it.

@@ -28,6 +28,13 @@ using UnityEngine.SceneManagement;
 // TimeManager has 0.02), so at 60 fps every 24th frame runs FixedUpdate and the physics twice. The rewriter
 // (RouteFixedStep) has it read FixedStep, which -rub-fixed-step 60 makes 1/60 s: one step a frame at 60 fps.
 //   -rub-fixed-step game|60        game: 0.016 s (the default, until measured); 60: 1/60 s
+// perf4: under fight load the console's frames are 35-70 ms, so the 0.016 s step runs 2.5-4.4 physics steps (and as many
+// FixedUpdates) a frame, the frame gets longer, and so on. -rub-fixed-step <hz> takes 1/hz s (30: one step a 33 ms
+// frame); auto follows the frame: the step is the frame time's moving average (1/8 of each new frame), between 0.016 s
+// and 1/30 s, so a slow fight runs about one step a frame and the game's time still keeps pace. The game counts a few
+// windows in steps (the perfect dodge's 4+4, aiming's exit), which then last up to twice as long in real time.
+//   -rub-fixed-step game|60|<hz>|auto   (auto on the PS Vita; the project's maximum delta 0.333 s stays: timing measured
+//                                        that a 0.1 s cap loses game time on frames over 100 ms, 0.73-0.95 of real time there)
 //
 // Sprite culling (memperf): CullSpriteRenddereByCamera (258 on in BeastLevel, 2-48 in the other fights) turns its sprite
 // on or off by the main camera's view in an Update of its own, every frame. Unity culls renderers outside each
@@ -77,6 +84,9 @@ namespace RubCompat
         };
         static readonly System.Collections.Generic.Dictionary<int, bool> halfById = new System.Collections.Generic.Dictionary<int, bool>();
         static float fixedStep = 0.016f;
+        static bool autoStep;  // perf4: -rub-fixed-step auto
+        static float frameAverage = 0.016f;
+        static int stepFrame = -1;
         static Camera main;
         static int mainFrame = -1;
 
@@ -97,7 +107,13 @@ namespace RubCompat
             lightMaskEvery = Mathf.Max(1, RubFlags.Int(args, "-rub-lightmask-every", RubFlags.Vita ? 2 : 1));
             if (lightMaskEvery > 1) Debug.Log("RUB_FRAME light mask camera every " + lightMaskEvery + " frames while the main camera is still");
             bool gcScene = RubFlags.Value(args, "-rub-gc-scene", "on", "off") == "on";
-            if (RubFlags.Value(args, "-rub-fixed-step") == "60") fixedStep = 1f / 60f;
+            // perf4: auto on the PS Vita (console, bot fighting, perf4-30fps-v6: Physics2DFixedUpdate 16.7 -> 6.7 ms in
+            // PlagueRoot, -2 to -2.5 ms in EyesTree, Nestling, Ghost, Beast; Unity's clock stays real time), the game's step elsewhere
+            string step = RubFlags.Value(args, "-rub-fixed-step", "auto", "game");
+            float hz;
+            if (step == "auto") autoStep = true;
+            else if (step != null && step != "game" && float.TryParse(step, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hz) && hz >= 10f && hz <= 120f)
+                fixedStep = 1f / hz;
             float bench = System.Array.IndexOf(args, "-rub-bench") < 0 ? -1 : RubFlags.Number(args, "-rub-bench", 20f);
             SceneManager.sceneLoaded += (scene, mode) =>
             {
@@ -115,7 +131,7 @@ namespace RubCompat
             };
             Debug.Log("RUB_FRAME camera.main " + (cacheMain ? "cached" : "game") + ", render texture sizes " + (switchSizes ? "switch" : "game") + (halfMasks ? " (masks at most half)" : "") +
                       ", gc at scene loads " + (gcScene ? "on" : "off") + ", sprite culling " + (unityCulls ? "unity" : "game") +
-                      ", animator culling " + (animatorCull ? "on" : "off") + ", unitask idle runners " + (skipIdleUniTask ? "skip" : "run") + ", fixed step " + fixedStep.ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
+                      ", animator culling " + (animatorCull ? "on" : "off") + ", unitask idle runners " + (skipIdleUniTask ? "skip" : "run") + ", fixed step " + (autoStep ? "auto" : fixedStep.ToString("F4", System.Globalization.CultureInfo.InvariantCulture)));
         }
 
         // Camera.main, asked once a frame: again in the same frame only when the camera it had was destroyed.
@@ -136,7 +152,36 @@ namespace RubCompat
         public static float FixedStep()
         {
             if (!installed) Install(ProbeFiles.Args);
-            return fixedStep;
+            if (!autoStep) return fixedStep;
+            int frame = Time.frameCount;
+            if (frame != stepFrame)
+            {
+                stepFrame = frame;
+                float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);  // a load's hitch doesn't count
+                frameAverage += (dt - frameAverage) * 0.125f;
+            }
+            return Mathf.Clamp(frameAverage, 0.016f, 1f / 30f);
+        }
+
+        // perf4: what one physics step adds to the game's step counters (rewriter ScaleStepCounters): the step's length at
+        // time scale 1 in 0.016 s units, the fraction carried to the next step; 1 at the game's own step. Every counter
+        // in the same step (same Time.fixedTime) gets the same number.
+        static float tickTime = -1f, tickCarry;
+        static int stepTicks = 1;
+
+        public static int StepTicks()
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            if (!autoStep && fixedStep == 0.016f) return 1;
+            float ft = Time.fixedTime;
+            if (ft != tickTime)
+            {
+                tickTime = ft;
+                tickCarry += (autoStep ? Mathf.Clamp(frameAverage, 0.016f, 1f / 30f) : fixedStep) / 0.016f;
+                stepTicks = Mathf.Max(1, (int)tickCarry);
+                tickCarry = Mathf.Max(0f, tickCarry - stepTicks);
+            }
+            return stepTicks;
         }
 
         // CullSpriteRenddereByCamera.Update: true (return at once) when Unity culls its sprite; the script is turned off.
