@@ -904,6 +904,45 @@ The step count is the clear win: 2.8-3.4 ms of physics in EyesTree, Nestling and
 At vsync 2 a frame over 33.3 ms still waits for a third vblank, so where the rest of the frame is over 33 ms, part of the physics saving doesn't show in the frame time.
 The static cuts take EyesTree's Director animation from 7.0 to 4.7 ms (the focus-ring throttle and the TreeRoot idle sleep, both EyesTree's) and the canvases down 0.2-0.8 ms; the two runs are separate sessions, so about 2 ms either way is noise.
 
+### Where the fights stand at 30 fps (console, perf4-30-v9)
+
+`-rub-fps 30` (vsync 2) with perf4's PS Vita defaults, the bot fighting, 120 s of fight each, game speed 1.0; PlagueRoot's run lost reach (50 %) and Ghost's was too short:
+
+| Fight | fps | ms | p95 | Update | physics | Director | LateUpdate | canvases | rendering |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Beast | 27.1 | 36.9 | 48.8 | 6.1 | 3.3 | 3.1 | 2.8 | 2.8 | 11.2 |
+| Nestling | 23.4 | 42.8 | 59.5 | 9.2 | 4.5 | 6.4 | 3.9 | 2.6 | 9.0 |
+| EyesTree | 20.6 | 48.5 | 64.0 | 9.3 | 3.7 | 5.3 | 3.5 | 2.2 | 15.2 |
+| PlagueRoot (reach 50 %) | 16.8 | 59.6 | 110 | 10.8 | 6.9 | 7.4 | 3.4 | 2.7 | 14.3 |
+
+The p95 is 16 (Beast) to 31 ms (EyesTree) over 33 ms, PlagueRoot's about 77.
+
+### The scripts under fight load (console RUB_PROF, perf4-prof-v9 / -v11)
+
+The RUB_PROF modules time every frame method of the game under the bot (the timing adds its own cost, so the ranking, not the sum, is the point):
+
+| Script | Fight | ms a frame (calls) |
+| --- | --- | --- |
+| ColliderTrigger.Update | Nestling | 3.9-4.0 (90): the static fire and lava hazards' `Collider2D.Overlap`, every frame |
+| InControlManager.Update + PlayerActionSet.Update (PlayerAction.Update inside) | every scene, menus too | 1.5-2.0 (1 + 6, 105 actions) |
+| FocusItem.Update | EyesTree | 1.85-1.95 (6) |
+| CinemachineBrain.LateUpdate (+ AfterPhysics in Ghost) | every fight | 0.5-1.0 (+0.6) |
+| _2dxFX_GrassFX.Update | Beast, EyesTree | 0.6-0.7 (166-200), mostly Unity's call itself: the grass manager runs them |
+| CanvasIdleDisabler.LateUpdate | every scene | 0.17-0.45 (2-5) |
+| Combustion_Debuff.Update | every fight | 0.06-0.09 (the particle sync is cheap on the console) |
+
+Cuts for them, each off by default and each a `-rub-ab` switch (so one session measures it against its off state):
+
+| Flag | What |
+| --- | --- |
+| `-rub-hazard-every n` | a ColliderTrigger driven by a CombustionTrigger or NestlingLava runs its Overlap on every nth frame, staggered (rewriter ThrottleHazardTriggers); attack triggers keep every frame |
+| `-rub-no-keyboard on` | InControl's `KeyMapping.IsPressed` (an `Input.GetKey` or two for every keyboard binding of the 105 actions, every frame) returns false at once: the PS Vita has no keyboard, its pad is the port's own device (rewriter NoKeyboardReads) |
+| `-rub-focus-lite on` | FocusItem's wall raycast every 4th frame (it ran on "% 1": the Switch build's stagger compiled to 1) and its warning arrow's two transform writes only on change (rewriter LighterFocusItems) |
+| `-rub-canvas-cache on` | CanvasIdleDisabler remembers the active graphic it found; while that one is still active in the hierarchy the answer is the same without walking the canvas (rewriter CachedCanvasGraphic) |
+
+The update hub (`RUB_UPDATE_HUB=1`, memperf's) calls the many-instance classes' frame methods from one hub; ParallaxObject is out of its list, the only listed class with a game execution order (10800, from globalgamemanagers via exec_order.py), which a hub at order 0 would lose.
+Each was checked on Windows (0 exceptions, the bot fights, burning still lands with the hazard throttle) and the switches on Vita3K (every A/B set engaged); the console numbers come from perf4-cpu-ab and perf4-30-v11hub.
+
 ### The object pools at a fight's start (`-rub-pool-spread`)
 
 `ObjectPooler.Init` builds the level's whole object pool in one frame as a fight scene starts: every pool's `maximumCount` objects are instantiated (each runs its Awake and OnEnable) and turned off.
