@@ -100,7 +100,7 @@ namespace RubCompat
         {
             bool g = false, w = false, a = false, p = false, u = false, m = false, k = false;
             string l = "game";
-            string text = value == "on" ? LowDefault : value;
+            string text = value == "on" ? LowDefault : value.Replace('_', '-');  // one_camera: the runner's A/B values take no '-'
             text = text.Replace("one-camera-flat", OneCameraFlat).Replace("one-camera", OneCamera);
             if (text != "off" && text != "game")
                 foreach (string part in text.Split(','))
