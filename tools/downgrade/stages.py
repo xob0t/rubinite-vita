@@ -9,7 +9,7 @@ A file feeds one of three kinds of output:
   last full build's data.
 - NEUTRAL: shapes no build output (docs, the console helpers, the locks, the checks).
 pipeline.py and common.py hold both: their top-level definitions are compared one by one (MIXED_CODE_SIDE), and a
-change to one not listed there counts as DATA. Anything not listed counts as DATA.
+change to one not listed there counts as DATA. Changes to other module-level statements count as DATA too.
 
 The build snapshot: tools/console/snapshot_build.py checks a commit out into a short folder (git worktree add
 --detach) and runs the stages there, so edits in the main checkout during the build can't reach it. The tree is a
@@ -69,7 +69,7 @@ FILE_STAGES = [
 ]
 
 # The top-level names of the MIXED files that only the code, link, package and quickcode stages, the editor's build,
-# the locks or the guards read. Imports and other statements outside a definition count as neutral.
+# the locks or the guards read. Imports and other module-level statements can affect either stage.
 MIXED_CODE_SIDE = {
     'tools/downgrade/pipeline.py': {
         'STARTUP_POLLS', 'POLL_SECONDS', 'REQUEST_SECONDS', 'post', 'engine_library', 'compile_csharp',
@@ -83,7 +83,7 @@ MIXED_CODE_SIDE = {
         'boot_config', 'LOG_KEYS', 'SUMMARY_LINES', 'SUMMARY_WIDTH', 'summarize_log', 'VITA_TITLE_ID', 'VITA_FTP',
         'VITA_COMMANDS', 'vita_app_files', 'VITA_PATCHER_USSE_OFFSET', 'VITA_PATCHER_USSE_UNITY',
         'VITA_PATCHER_USSE_BYTES', 'patcher_usse', 'VITA_ARTWORK', 'PACKAGE_CHUNK', 'VPK_DATE', 'package_vita',
-        'writes_vita_build', 'check_lock', 'main',
+        'writes_vita_build', 'check_lock',
     },
     'tools/downgrade/common.py': {
         'no_crash_dialogs', 'LONGEST_IL2CPP_FILE', 'MAX_PATH', 'MAX_ROOT', 'root_too_long', 'VITA_HOST', 'vita_host',
@@ -108,21 +108,29 @@ def file_kind(path):
 
 
 def definitions(text):
-    """{top-level name: its AST, without positions} of a Python file's text ({} if it doesn't parse: all changed)."""
+    """Map top-level definitions and other statements to their ASTs, without source positions."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return {'<unparsable>': text}
-    found = {}
-    for node in tree.body:
+    found, statements = {}, []
+    for index, node in enumerate(tree.body):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             found[node.name] = ast.dump(node)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            continue
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                for name in ast.walk(target):
-                    if isinstance(name, ast.Name):
-                        found[name.id] = found.get(name.id, '') + ast.dump(node)
+            if all(isinstance(target, ast.Name) for target in targets):
+                for target in targets:
+                    found[target.id] = found.get(target.id, '') + ast.dump(node)
+                continue
+        if index == 0 and (
+            isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        ):
+            continue  # module docstring
+        statements.append(ast.dump(node))
+    if statements:
+        found['<module statements>'] = '\n'.join(statements)
     return found
 
 
