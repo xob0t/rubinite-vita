@@ -35,6 +35,8 @@ using UnityEngine.SceneManagement;
 //
 // -rub-fmod-log logs each voice as it starts and every five seconds the runtime's cost (RUB_FMOD lines);
 // -rub-fmod-cost only the cost.
+// Probes for the Ghost console crash (bugs (5)), both off unless given: -rub-fmod-silent loads the clips as usual but
+// starts no voice; -rub-fmod-noload loads no clip either (no sound at all).
 
 // Part of RubCompat; see Compat2018.cs.
 namespace RubCompat
@@ -313,6 +315,9 @@ namespace RubCompat
             SceneManager.sceneUnloaded += scene => SweepClips();
             SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
             LogVoices = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-log");
+            Silent = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-silent");
+            NoLoad = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-noload");
+            if (Silent || NoLoad) Debug.Log("RUB_FMOD probe: " + (NoLoad ? "no clip loads, no voices" : "clips load, no voices"));
             LogCost = LogVoices || RubFlags.Has(ProbeFiles.Args, "-rub-fmod-cost");
             BuildPool();
             UpdateBuses();
@@ -415,6 +420,7 @@ namespace RubCompat
         {
             if (clips[index] == null)
             {
+                if (NoLoad) return null;
                 clips[index] = LoadTimer.Load<AudioClip>("FmodData/" + Data.clips[index].path);  // timed like the game's loads
                 if (clips[index] == null) Debug.Log("RUB_FMOD no clip FmodData/" + Data.clips[index].path);
             }
@@ -528,9 +534,11 @@ namespace RubCompat
         internal static void Untrack(FmodInstance instance) { updating.Remove(instance); }
 
         // A free voice, or the quietest one playing if it is quieter than the sound that wants one; null if none.
+        internal static bool Silent, NoLoad;
+
         internal static FmodVoice Allocate(bool stream, float gain)
         {
-            if (Quitting) return null;
+            if (Quitting || Silent || NoLoad) return null;
             if (host == null) BuildPool();  // Unity-null: destroyed (PoolLost)
             FmodVoice voice = null;
             if (!(stream && streams >= MaxStreams) && freeVoices.Count > 0)
