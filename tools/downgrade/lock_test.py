@@ -32,6 +32,17 @@ class Locks(unittest.TestCase):
                     self.assertEqual(lock.release('vita-device', 'agent'), 1)
                     self.assertTrue(lock.path('vita-device').exists())
 
+    def test_inherited_lock_name_cannot_override_a_protected_holder(self):
+        path = lock.path('vita-device')
+        with patch.dict(os.environ, {'RUB_LOCKS': 'vita-device', 'RUB_DEVICE_LOCK_PID': '42 2'}):
+            path.write_text('user: manual hold 12:00\n', encoding='utf-8')
+            self.assertFalse(lock.ours('vita-device'))
+            path.write_text('user: another session 12:00\npid 41 1\n', encoding='utf-8')
+            self.assertFalse(lock.ours('vita-device'))
+            path.write_text('user: this session 12:00\npid 42 2\n', encoding='utf-8')
+            with patch.object(lock, 'process_start', return_value=2):
+                self.assertTrue(lock.ours('vita-device'))
+
     def test_uncertain_pid_is_kept_and_dead_pid_is_replaced(self):
         path = lock.path('pc-build')
         path.write_text('previous: legacy run 12:00\npid 1234 1\n', encoding='utf-8')

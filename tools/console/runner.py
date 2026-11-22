@@ -1181,7 +1181,7 @@ def require_runner_lock(name):
     sys.path.insert(0, str(ROOT / 'tools' / 'downgrade'))
     import lock
 
-    if name not in lock.held_here():
+    if name not in lock.held_here() or not lock.ours(name):
         die(f'this command needs lock.py run {name}')
 
 

@@ -446,9 +446,13 @@ def held_here():
 def ours(name):
     """Whether this process may act as the lock's holder: a run it is in holds it (held_here), or
     RUB_HOLDER names the holder of a lock taken with take."""
+    text = text_of(name)
     if name in held_here():
+        if name == 'vita-device' and user_holder(text):
+            receipt = pid_line('pid ' + os.environ.get('RUB_DEVICE_LOCK_PID', ''))
+            return receipt is not None and receipt == pid_line(text) and not stale_text(text)
         return True
-    text, mine = text_of(name), os.environ.get('RUB_HOLDER', '')
+    mine = os.environ.get('RUB_HOLDER', '')
     held = first_line(text)
     return bool(held and mine and pid_line(text) is None and owner(mine) == owner(held))
 
@@ -461,7 +465,10 @@ def run(name, holder, wait, command):
         return NOT_TAKEN
     try:
         locks = ','.join(dict.fromkeys([*held_here(), name]))
-        return run_to_end(command, {**os.environ, 'RUB_LOCK': name, 'RUB_LOCKS': locks})
+        env = {**os.environ, 'RUB_LOCK': name, 'RUB_LOCKS': locks}
+        if name == 'vita-device':
+            env['RUB_DEVICE_LOCK_PID'] = f'{os.getpid()} {process_start(os.getpid())}'
+        return run_to_end(command, env)
     finally:
         release(name, holder)
 
