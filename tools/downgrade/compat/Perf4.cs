@@ -54,10 +54,10 @@ using UnityEngine.SceneManagement;
 //                            read "not playing, no particles" without touching the system (rewriter RouteBurnParticles).
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
-//   -rub-focus-throttle on|off  SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
+//   -rub-focus-throttle on|off  (on on the PS Vita) SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
 //                            and evaluated by hand only when the ring's state or fill (1/64 steps, at most every 2nd
 //                            frame) changes; the game's FocusItem already defers its alpha writes to it.
-//   -rub-idle-sleep on|off   SwitchAnimatorIdleSleep (EyesTree's 176 TreeRoot parts): a part's Animator off while it rests
+//   -rub-idle-sleep on|off   (on on the PS Vita) SwitchAnimatorIdleSleep (EyesTree's 176 TreeRoot parts): a part's Animator off while it rests
 //                            in its 0-length idle pose; TreeRootLine wakes them before they move.
 //   -rub-mask-throttle off|switch|n  PlagueRootMaskCameraThrottle (PlagueRoot's 3 fixed mask cameras): every 5th frame
 //                            (switch, the scene's value) or every nth, and not while their content (PoisonWater) is gone.
@@ -764,8 +764,10 @@ namespace RubCompat
             if (installed) return;
             installed = true;
             string[] args = ProbeFiles.Args;
-            focusThrottle = RubFlags.Value(args, "-rub-focus-throttle", "off", "off") == "on";
-            idleSleep = RubFlags.Value(args, "-rub-idle-sleep", "off", "off") == "on";
+            // on on the PS Vita (console, perf4-30fps-v6: with them EyesTree's Director animation 7.0 -> 4.7 ms a frame at 60 fps,
+            // the frame 54.3 -> 48.6 ms; the game's own Switch behaviour; Vita3K pictures the same), off elsewhere
+            focusThrottle = RubFlags.Value(args, "-rub-focus-throttle", "on", "off") == "on";
+            idleSleep = RubFlags.Value(args, "-rub-idle-sleep", "on", "off") == "on";
             string m = RubFlags.Value(args, "-rub-mask-throttle", "off", "off");
             int n;
             maskEvery = m == "switch" ? -1 : int.TryParse(m, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n >= 1 ? n : 0;
