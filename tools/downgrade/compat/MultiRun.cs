@@ -202,6 +202,9 @@ namespace RubCompat
                 v => Perf4.AbSet("anim-half", v), () => Perf4.AbRead("anim-half")),
             Switch_("burn-idle", "no particle reads in the idle burning debuff: on/off (perf4's -rub-burn-idle)",
                 v => Perf4.AbSet("burn-idle", v), () => Perf4.AbRead("burn-idle")),
+            // perf6 (compat/Low.cs): the low preset's parts, 'off', 'on' or parts joined by ',' (grass,light-off,glow,ambient,particles)
+            Switch_("low", "the PS Vita low preset: off, on or its parts joined by ',' (perf6's -rub-low)",
+                v => Low.AbSet(v), () => Low.AbRead()),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",
                 v => { int n; if (!Whole(v, out n) || n < 0 || n > 2) return false; QualitySettings.vSyncCount = n; return true; },
                 () => QualitySettings.vSyncCount.ToString(Inv)),

@@ -103,6 +103,7 @@ namespace RubCompat
             Guard("Threads", Threads.Install);  // render: -rub-threads, -rub-physics-mt (Threads.cs)
             Guard("Perf3", Perf3.Install);  // perf3: -rub-fire, -rub-grass-merge, -rub-hide, probes (Perf3.cs)
             Guard("Perf4", Perf4.Install);  // perf4: -rub-physics-prune, -rub-physics-iter, -rub-physics-mt-jobs, probes (Perf4.cs); after Threads
+            Guard("Low", Low.Install);  // perf6: -rub-low, the PS Vita low-quality preset (Low.cs); after Render, Perf3, Perf4
             Guard("Bugs", Bugs.Install);  // rubinite-bugs: -rub-root-motion, playtest probes (Bugs.cs)
             Guard("Autoplay", Autoplay.Install);  // rubinite-autoplay: -rub-autoplay, -rub-god (Autoplay.cs)
             Guard("MultiRun", MultiRun.Install);  // infra2: -rub-scenes, -rub-ab (MultiRun.cs)
