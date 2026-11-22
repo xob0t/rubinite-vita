@@ -15,8 +15,7 @@ with the times in times.json. The script holds vita-build for the whole run (it 
 `lock.py run vita-build`) and posts a line to work/HANDOFF.md's Log when it starts, ends or fails (--no-log: not).
 
 --out <folder>: build there instead of builds/rub-<version>-vita, the VPK beside it. For --code-only, a folder that
-doesn't exist yet starts as a copy of --base (default builds/rub-<version>-vita): hard links, but real copies of the
-files a code-only build writes, so the base's files never change.
+doesn't exist yet starts as an independent copy of --base (default builds/rub-<version>-vita).
 
 --code-only refuses unless every file that differs between the data's commit (the build folder's stages.RECORD, or
 --data-commit for a folder from before the records) and the commit is code or neutral (stages.classify); then
@@ -28,9 +27,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -43,7 +44,7 @@ import stages  # noqa: E402
 SLOTS = Path(r'C:\rubinite-vita-build')  # "rubinite-vita": the throttle's match (work/bin/throttle.ps1)
 SHARED = ('work', 'builds', 'artifacts', 'tools/external')  # tools/worktree.py's
 STAGES = ('code', 'link', 'project', 'build', 'package')
-DEFAULT_OUT = common.build_folder('vita', version=common.TARGET)
+DEFAULT_OUT = common.build_folder('vita', version=common.TARGET).resolve()
 HANDOFF = common.WORK / 'HANDOFF.md'
 
 
@@ -69,17 +70,20 @@ def post(args, text):
 
 def prepare(slot, commit):
     """The slot at the commit, clean, with the junctions and the marker."""
-    if len(str(slot)) > common.MAX_ROOT:
-        sys.exit(f'{slot} is longer than {common.MAX_ROOT} characters (common.MAX_ROOT)')
+    main = main_checkout()
+    if slot.is_symlink() or os.path.isjunction(slot) or slot.resolve() != slot:
+        sys.exit(f'{slot} must be a real snapshot directory')
     if not (slot / '.git').exists():
         SLOTS.mkdir(parents=True, exist_ok=True)
         stages.git('worktree', 'add', '--detach', str(slot), commit)
     else:
+        git_common = Path(stages.git('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=slot).strip())
+        if not (slot / '.git').is_file() or git_common.resolve() != (main / '.git').resolve():
+            sys.exit(f'{slot} is not a linked worktree of {main}')
         if changed := stages.dirty(slot):
             sys.exit(f'{slot} has local changes ({", ".join(changed[:5])}): a snapshot is never edited; look, then '
                      f'git -C {slot} checkout -- . or remove the slot')  # fmt: skip
         stages.git('checkout', '--quiet', '--detach', commit, cwd=slot)
-    main = main_checkout()
     import _winapi
 
     for name in SHARED:
@@ -96,6 +100,15 @@ def prepare(slot, commit):
     if head != commit:
         sys.exit(f'{slot} is at {head}, not {commit}')
     stages.write_marker(slot, commit)
+
+
+def snapshot_slot(name):
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', name) or os.path.isreserved(name):
+        sys.exit('--slot must be one directory name under the snapshot root')
+    slot = SLOTS / name
+    if len(str(slot).encode('utf-16-le')) // 2 > common.MAX_ROOT:
+        sys.exit(f'{slot} is longer than {common.MAX_ROOT} characters (common.MAX_ROOT)')
+    return slot
 
 
 def environment(slot):
@@ -135,15 +148,21 @@ class StageFailed(Exception):
 def code_only_check(args, commit, folder):
     """(data commit, [assumed paths]) or a stop with the data-stage files that changed."""
     record = stages.read_record(folder)
+    if record.get('data_build_in_progress'):
+        sys.exit(f'{folder} has an unfinished data build: build it in full')
     data = record.get('data')
-    data_commit = args.data_commit or (data or {}).get('commit')
+    data_commit = (data or {}).get('commit') or args.data_commit
     if not data_commit:
         sys.exit(f'{folder} has no {stages.RECORD} (built before the records): name its data commit with '
                  '--data-commit <sha>, from the Log line that announced it')  # fmt: skip
-    if data and data.get('dirty') and not args.data_commit:
+    if data and data.get('dirty'):
         sys.exit(f"{folder}'s data was built from a checkout with local edits ({', '.join(data['dirty'][:5])}): "
                  'no commit to compare with; build it in full')  # fmt: skip
-    data_commit = stages.git('rev-parse', '--verify', f'{data_commit}^{{commit}}').strip()
+    data_commit = stages.git('rev-parse', '--verify', '--end-of-options', f'{data_commit}^{{commit}}').strip()
+    if data and args.data_commit:
+        explicit = stages.git('rev-parse', '--verify', '--end-of-options', f'{args.data_commit}^{{commit}}').strip()
+        if explicit != data_commit:
+            sys.exit(f'{folder} records data from {data_commit[:12]}; --data-commit is for builds without a record')
     changes = stages.classify(data_commit, commit)
     assumed = sorted(set(args.assume_code or []))
     blocking = [(p, d) for p, kind, d in changes if kind == stages.DATA and p not in assumed]
@@ -157,43 +176,32 @@ def code_only_check(args, commit, folder):
     return data_commit, [p for p in assumed if any(p == c[0] for c in changes)]
 
 
-# The files a code-only build writes into the build folder: real copies in a --out copy of --base.
-def written_by_code_only(relative):
-    sys.path.insert(0, str(ROOT / 'tools' / 'builder'))
-    import il2cpp
-
-    return (
-        relative in il2cpp.OUTPUTS
-        or (relative.startswith('Media/Resources/') and relative.endswith('-resources.dat'))
-        or relative.startswith('Media/Plugins/')
-        or relative in ('Media/boot.config', stages.INFO, stages.RECORD)
-    )
-
-
 def copy_base(base, out):
-    """out as a copy of base: hard links, but real copies of what a code-only build writes."""
+    """Publish an independent copy only after the whole base was copied."""
+    if out.is_relative_to(base):
+        sys.exit('--out must be outside --base when copying a build')
     if not any((base / 'Media').glob('level*')):
         sys.exit(f'{base} has no data build to start from')
-    linked = copied = 0
-    for path in sorted(base.rglob('*')):
-        relative = path.relative_to(base)
-        target = out / relative
-        if path.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if written_by_code_only(relative.as_posix()):
-            shutil.copy2(path, target)
-            copied += 1
-        else:
-            os.link(path, target)
-            linked += 1
-    say(f'{out}: {linked} files hard-linked from {base}, {copied} copied')
+    if out.exists() and any(out.iterdir()):
+        sys.exit(f'{out} is not empty and has no data build: choose a new --out folder')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as scratch:
+        ready = Path(scratch) / 'build'
+        shutil.copytree(base, ready)
+        if out.exists():
+            out.rmdir()
+        ready.rename(out)
+    say(f'{out}: copied {base}')
 
 
-def shares_files(folder):
-    """A file of the folder that is also another folder's (a hard link): a data build would write through it."""
-    return next((p for p in folder.rglob('*') if p.is_file() and p.stat().st_nlink > 1), None)
+def detach_shared_files(folder):
+    """Older code-only builds hard-linked data. Replace this build's link before rewriting its data."""
+    for path in folder.rglob('*'):
+        if path.is_file() and path.stat().st_nlink > 1:
+            with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+                copy = Path(scratch) / path.name
+                shutil.copy2(path, copy)
+                copy.replace(path)
 
 
 # --------------------------------------------------------------------------- comparing two builds
@@ -241,27 +249,34 @@ def compare(a, b):
 
 
 def build(args):
-    commit = stages.git('rev-parse', '--verify', f'{args.commit}^{{commit}}').strip()
+    slot = snapshot_slot(args.slot)
+    commit = stages.git('rev-parse', '--verify', '--end-of-options', f'{args.commit}^{{commit}}').strip()
     if subprocess.run(['git', '-C', str(ROOT), 'cat-file', '-e', f'{commit}:tools/downgrade/stages.py'],
                       capture_output=True, check=False).returncode:  # fmt: skip
         sys.exit(f"{commit[:12]} predates build snapshots (no tools/downgrade/stages.py): its pipeline.py won't run "
                  'in a snapshot')  # fmt: skip
     out = args.out.resolve() if args.out else DEFAULT_OUT
     stage_list = ['code', 'link', 'code-module', 'package'] if args.code_only else args.stages.split(',')
-    if unknown := [s for s in stage_list if s not in (*STAGES, 'code-module')]:
-        sys.exit(f'unknown stages {unknown}; they are {", ".join(STAGES)}')
+    if not args.code_only:
+        expected = [s for s in STAGES if s in stage_list]
+        if stage_list != expected:
+            sys.exit(f'--stages must follow this order, without duplicates: {", ".join(STAGES)}')
+        if 'build' in stage_list and not all(s in stage_list for s in ('code', 'link', 'project')):
+            sys.exit('a snapshot data build needs code, link and project in the same invocation')
+        if 'package' in stage_list and 'build' not in stage_list:
+            sys.exit('a snapshot package needs a build in the same invocation (or --code-only)')
     data_commit, assumed = (None, [])
     if args.code_only:
         base = out if (out / 'Media').exists() else args.base.resolve()
         data_commit, assumed = code_only_check(args, commit, base)
         if args.check_only:
-            print(f'A code-only build of {commit[:12]} over {base} may go ahead.')
+            print(f'Source check passed for {commit[:12]} over {base}. Layout and switches are checked at build time.')
             return 0
     elif args.check_only:
         sys.exit('--check-only goes with --code-only')
     if 'vita-build' not in lock.held_here():
         holder = f'{args.who}: snapshot build {commit[:12]}{" code-only" if args.code_only else ""}'
-        command = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
+        command = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], '--commit', commit]
         lock_py = ROOT / 'tools' / 'downgrade' / 'lock.py'
         say(f'waiting for vita-build (up to {args.wait} s) as "{holder}"')
         return subprocess.run(
@@ -270,7 +285,6 @@ def build(args):
         ).returncode
     if not (common.WORK / 'bin' / 'throttle.pid').exists():
         say('WARNING: work/bin/throttle.ps1 is not running (the user games on this PC; it stays on)')
-    slot = SLOTS / args.slot
     stamp = time.strftime('%m%d-%H%M')
     logs = common.WORK / 'snapshot' / f'{stamp}-{commit[:12]}'
     logs.mkdir(parents=True, exist_ok=True)
@@ -282,18 +296,25 @@ def build(args):
         prepare(slot, commit)
         if args.code_only and not (out / 'Media').exists():
             copy_base(args.base.resolve(), out)
-        elif not args.code_only and out != DEFAULT_OUT and out.exists() and (shared := shares_files(out)):
-            sys.exit(f'{shared} is hard-linked with another build: a data build would write through it; use a new '
-                     '--out folder')  # fmt: skip
         out_args = ['--out', str(out)] if out != DEFAULT_OUT else []
         for stage in stage_list:
+            if changed := stages.dirty(slot):
+                sys.exit(f'{slot} has local changes: {", ".join(changed[:5])}')
+            if stages.git('rev-parse', 'HEAD', cwd=slot).strip() != commit:
+                sys.exit(f'{slot} moved away from {commit}')
             if stage == 'code-module':
                 command = ['tools/builder/make.py', '--code-only', '--out', str(out)]
                 if args.data_commit:
                     command += ['--data-commit', data_commit]
             else:
                 command = ['tools/downgrade/pipeline.py', stage, *(out_args if stage in ('build', 'package') else [])]
+            if stage == 'build':
+                out.mkdir(parents=True, exist_ok=True)
+                detach_shared_files(out)
+                stages.write_record(out, {'data_build_in_progress': True})
             run_stage(stage, command, slot, logs, times)
+        if changed := stages.dirty(slot):
+            sys.exit(f'{slot} has local changes: {", ".join(changed[:5])}')
     except (StageFailed, SystemExit, Exception) as e:
         times['total'] = round(time.time() - start)
         (logs / 'times.json').write_text(json.dumps(times, indent=1), encoding='utf-8')

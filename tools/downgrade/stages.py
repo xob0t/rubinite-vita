@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +33,7 @@ DATA, CODE, NEUTRAL, MIXED = 'data', 'code', 'neutral', 'mixed'
 # (pattern, kind) over the repository-relative path, first match wins; fnmatch's * also matches /.
 FILE_STAGES = [
     ('docs/*', NEUTRAL),
-    ('*.md', NEUTRAL),
+    ('README.md', NEUTRAL),
     ('LICENSE', NEUTRAL),
     ('THIRD_PARTY_NOTICES', NEUTRAL),
     ('build.py', NEUTRAL),  # runs the stages
@@ -50,15 +51,17 @@ FILE_STAGES = [
     ('tools/downgrade/livearea.py', CODE),  # the VPK's LiveArea art
     ('tools/downgrade/SerializedLayout.cs', NEUTRAL),
     ('tools/downgrade/LoadCheck.cs', NEUTRAL),
-    ('tools/downgrade/unity/*', NEUTRAL),  # the editor's build script: --unity builds only
+    ('tools/downgrade/unity/*', DATA),  # copied into the project by editor_scripts
     ('tools/downgrade/vita.py', NEUTRAL),
     ('tools/downgrade/lock.py', NEUTRAL),
+    ('tools/downgrade/lock_test.py', NEUTRAL),
     ('tools/downgrade/winapi.py', NEUTRAL),
     ('tools/downgrade/doctor.py', NEUTRAL),
     ('tools/downgrade/run_player.py', NEUTRAL),
     ('tools/downgrade/mute_players.ps1', NEUTRAL),
     ('tools/downgrade/progress.py', NEUTRAL),
     ('tools/downgrade/stages.py', NEUTRAL),
+    ('tools/downgrade/stages_test.py', NEUTRAL),
     ('tools/downgrade/pipeline.py', MIXED),
     ('tools/downgrade/common.py', MIXED),
     ('tools/builder/il2cpp.py', CODE),
@@ -69,7 +72,7 @@ FILE_STAGES = [
 ]
 
 # The top-level names of the MIXED files that only the code, link, package and quickcode stages, the editor's build,
-# the locks or the guards read. Imports and other statements outside a definition count as neutral.
+# the locks or the guards read. Changed imports and other module-level statements count as data.
 MIXED_CODE_SIDE = {
     'tools/downgrade/pipeline.py': {
         'STARTUP_POLLS', 'POLL_SECONDS', 'REQUEST_SECONDS', 'post', 'engine_library', 'compile_csharp',
@@ -114,15 +117,20 @@ def definitions(text):
     except SyntaxError:
         return {'<unparsable>': text}
     found = {}
+    other = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            found[node.name] = ast.dump(node)
+            found[node.name] = found.get(node.name, '') + ast.dump(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
-                for name in ast.walk(target):
-                    if isinstance(name, ast.Name):
-                        found[name.id] = found.get(name.id, '') + ast.dump(node)
+                if isinstance(target, ast.Name):
+                    found[target.id] = found.get(target.id, '') + ast.dump(node)
+                else:
+                    other.append(ast.dump(node))
+        elif not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+            other.append(ast.dump(node))
+    found['<module statements>'] = '\n'.join(other)
     return found
 
 
@@ -141,8 +149,7 @@ def classify(old, new):
     """[(path, kind, detail)] of every file that differs between two commits; kind DATA, CODE or NEUTRAL (a MIXED
     file resolved by its changed definitions)."""
     out = []
-    for line in git('diff', '--name-status', '--no-renames', old, new).splitlines():
-        _, path = line.split('\t', 1)
+    for path in filter(None, git('diff', '--name-only', '-z', '--no-renames', old, new, '--').split('\0')):
         kind = file_kind(path)
         detail = ''
         if kind == MIXED:
@@ -165,10 +172,21 @@ def git_dir(root=ROOT):
 
 
 def dirty(root=ROOT):
-    """Tracked files that differ from HEAD, and untracked ones under tools/ (a rule glob would pick them up)."""
-    lines = git('status', '--porcelain', '--untracked-files=no', cwd=root).splitlines()
-    lines += [x for x in git('status', '--porcelain', '--', 'tools', cwd=root).splitlines() if x.startswith('??')]
-    return sorted({x[3:] for x in lines})
+    """Changed tracked files, including paths Git was told to skip, and extra source files in the tree."""
+    status = git('status', '--porcelain', '-z', '--no-renames', '--untracked-files=no', cwd=root)
+    hidden = git('ls-files', '-v', '-z', cwd=root)
+    extras = git(
+        'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--ignored=matching', '--', '.',
+        ':(exclude)work', ':(exclude)builds', ':(exclude)artifacts', ':(exclude)tools/external', ':(exclude).venv',
+        ':(exclude,glob)**/__pycache__/**', cwd=root,
+    )
+    shared = {'work', 'builds', 'artifacts', 'tools/external', '.venv'}
+    return sorted({
+        *[x[3:] for x in status.split('\0') if x],
+        *[x[2:] for x in hidden.split('\0') if x and (x[0].islower() or x[0] == 'S')],
+        *[x[3:] for x in extras.split('\0') if x.startswith(('?? ', '!! '))
+          and x[3:].rstrip('/') not in shared and not x.endswith('__pycache__/')],
+    })
 
 
 def write_marker(root, commit):
@@ -225,6 +243,12 @@ def read_record(out):
 def write_record(out, record):
     """The record and the info file the VPK carries (no times in it: two packagings of a build stay the same)."""
     out = Path(out)
-    (out / RECORD).write_text(json.dumps(record, indent=1, sort_keys=True), encoding='utf-8')
+    with tempfile.NamedTemporaryFile(dir=out, delete=False) as file:
+        file.write(json.dumps(record, indent=1, sort_keys=True).encode('utf-8'))
+    temp = Path(file.name)
+    try:
+        temp.replace(out / RECORD)
+    finally:
+        temp.unlink(missing_ok=True)
     lines = ['Rubinite for PS Vita', f'data {label(record.get("data"))}', f'code {label(record.get("code"))}']
     (out / INFO).write_bytes(('\n'.join(lines) + '\n').encode('ascii'))
