@@ -390,6 +390,8 @@ COMPAT_SOURCES = [
             'Perf3',
             # perf4: the fights' frame under fight load, round 4 (-rub-physics-prune, -rub-physics-iter, probes; docs/performance.md).
             'Perf4',
+            # perf6: the PS Vita low-quality preset (-rub-low: grass, light mask camera, glows, particles; docs/performance.md).
+            'Low',
             # rubinite-autoplay: -rub-autoplay (a scripted fight on the native pad), -rub-god, frame-time percentiles.
             'Autoplay',
             # infra2: -rub-scenes (several fights per boot), -rub-ab (in-session A/B of run-time switches).

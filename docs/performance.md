@@ -1059,6 +1059,45 @@ The shader graphs left on screen in the fights are cheap per pixel (ShadowInWate
 - work/perf5/req/2340-perf5-gpu-split.json: GPU 222 against 166 MHz in the same fight (A B B A, 20 s) in all six fights, on builds/.
 - work/perf5/req/2350-perf5-layers.json: in EyesTree, PlagueRoot and Nestling, the back buffer at 720x408, the big single layers, the light masks, the SpriteMasks and the whole Background sorting layer, each priced with `hide`.
 
+## Round 6: the low preset (perf6)
+
+The user (2026-11-22): more aggressive cuts, visual downgrades allowed; then "can we make it so only 1 camera is used?".
+The fights are bound by the main thread, and its rendering part is per camera and per renderer, so the preset draws less: fewer cameras, renderers and particles.
+Gameplay doesn't change: actors, attacks, hazards and their telegraphs, hit effects and the HUD stay.
+All in `compat/Low.cs` (RubCompat, no MonoBehaviour of its own, so a code module runs on any data build).
+
+### Flags
+
+| Flag | What |
+| --- | --- |
+| `-rub-one-camera on\|flat` | The Main Camera alone draws the fight (the parts `light-off` or `light-flat`, `ui`, `aim`, `masks` below). |
+| `-rub-low on\|off\|<parts>` | The preset: `on` is `one-camera,grass,glow,ambient,particles`; parts joined by `,`. Off by default until the console decides. |
+| `-rub-ab low=<a>/<b>` | The same values as a run-time switch (MultiRun): each change puts back what the preset did and applies the new set. |
+| `-rub-low-share <f>` | The `particles` part's share of each system's maxParticles and emission (default 0.5). |
+| `-rub-low-flat <f>` | `light-flat`'s constant mask (default 0.5). |
+| `-rub-low-report` | What each part finds, by key with a sample path (`RUB_LOW found`), and the camera rig, root canvases and UI-layer renderers. |
+
+| Part | What |
+| --- | --- |
+| `light-off` | LightMaskCamera off (a cull and sort of 30-135 light masks into LightingMap), AmplifyColor_Dark's AmplifyColorEffect and the main camera's DarkFold off: no darkness pass; the fight is fully lit. |
+| `light-flat` | LightMaskCamera off; the darkness LUT stays (folded into the main camera) with a constant mask instead of LightingMap: a flat tint. |
+| `ui` | UICamera off; the Main Camera draws its layer (5: FocusItem rings, world-space canvases, the knife count). The HUD's root canvases are Screen Space - Overlay already and need no camera. |
+| `aim` | The aiming's MaskCamera and AmplifyColor (the grey LUT outside the aim) kept off; aiming works as before. |
+| `masks` | PlagueRoot's ShadowInWater and ShadowInPlatform mask cameras off, with the shadow renderers that read their textures; PoisonGroundMaskCamera (the poison ground, a hazard) every 6th frame. |
+| `grass` | 2DxFX GrassFX sprites off (Beast 176, EyesTree 166), their `_2dxFX_GrassFX` scripts too. |
+| `glow` | Light glow sprites (named light/glow/fade, with a BlendModes shader, a BlendModeEffect or a glow texture) off, with their BlendModeEffect. Not masks, not under a camera of their own. |
+| `ambient` | Ambient particle systems (Scene_Particle*, DustInAir, Cloud_Particle, LightParticle*) stopped and hidden; never pooled or spawned ones. |
+| `particles` | Every other world particle system: half its maxParticles and emission rate, no noise, collision, trail or light module. |
+
+PPv2's PostProcessLayer already never runs on the PS Vita (`-rub-postfx off`, round 1).
+Scans run 1, 3, 6 and 12 s after a scene loads (inactive objects too: the pools fill at the fight scene's start); a scan costs about 40 ms on Windows and several hundred on Vita3K, so none runs during the fight. Every 2 s only the cameras are looked at again and what the game turned back on is turned off.
+
+### Checked on Windows and Vita3K (no console timings)
+
+- One camera: in Beast, EyesTree, Nestling and PlagueRoot (Vita3K RUBI00015, the bot fighting, `-rub-ab low=off/one-camera every 30`) the census shows the Main Camera alone in set B; the boss bar, the player bar, the FocusItem rings and the knife count draw. Nestling loses its darkness outside the candles; Beast and EyesTree change little. Shots: work/perf6/shots/one-<fight>-seg<n>-<A|B>.png.
+- Vita3K's frame (software GPU, not comparable with the console): Beast 198 -> 90 ms, Nestling 260 -> 119, EyesTree 338 -> 216, PlagueRoot unchanged.
+- The whole preset on Windows (Beast, `low=off/on`): the main camera's renderers 191 -> 100, its materials 93 -> 6; 954 particle systems cut (most of them pooled), the picture the same but the grass.
+
 ## What to try next, in order
 
 Ranked by what the counts above and the earlier ports' costs suggest, each to be kept only if the console shows it saves time.
