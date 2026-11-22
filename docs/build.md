@@ -225,6 +225,14 @@ A snapshot data build runs `code`, `link` and `project` before `build` in the sa
 If the shared export is stale for the selected commit, put `rip` first in `--stages rip,code,link,project,build,package`.
 Each stage writes its output to `work/snapshot/<time>-<commit>/<stage>.out`, and the stage times go to `times.json` there.
 
+After a successful build, the script keeps the game module's symbols (`SymbolFiles/il2CppAssemblies.suprx`) in `work/symbols/<code commit>/`, next to a `symbols.json` with the module's sha256 and fingerprint (`tools/downgrade/build_symbols.py`).
+The Log line names the folder.
+The runner does the same for every test module it sends to the console, in `work/symbols/module-<module sha256>/`.
+Copies are never dropped automatically; each is about 70 MB.
+`vita.py crashes` finds a dump's symbols there by the module fingerprint the dump lists, after builds/ and `artifacts/vita/symbols` (which keeps only the last 5 synced).
+`nre_sites.py <log>` finds them by the module sha256 in the log's result (`work/console-results/<request>.json`).
+`uv run python -I tools/downgrade/build_symbols.py list` lists the copies, and `find <sha256 | fingerprint | commit>` looks one up.
+
 Every builder build writes two files into its build folder:
 - `build-info.txt` names the commits of its data and of its code (`+dirty` for a checkout with local edits). It is in the VPK as `app0:build-info.txt`.
 - `build-record.json` holds what a code-only build checks against: the data's commit, the serialized layout of its assemblies, the project's and the builder's switches, and the number of data files. It is left out of the VPK.

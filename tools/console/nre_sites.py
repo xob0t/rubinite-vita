@@ -2,8 +2,9 @@
 
     uv run python -I tools/console/nre_sites.py <log> [module]
 
-module: the build's SymbolFiles/il2CppAssemblies.suprx (default builds/rub-2018.2.19f1-vita); it must be the
-module the log's run ran. Prints each site's count, first time and method, most frequent first.
+module: the build's SymbolFiles/il2CppAssemblies.suprx; it must be the module the log's run ran. Without it: the copy
+kept in work/symbols/ for the module sha256 the log's result lists (tools/downgrade/build_symbols.py), else builds/ with
+a warning. Prints each site's count, first time and method, most frequent first.
 """
 
 import collections
@@ -19,7 +20,18 @@ REF_NAME = 'il2cpp::vm::Exception::RaiseNullReferenceException(Il2CppSequencePoi
 
 def main():
     log = Path(sys.argv[1])
-    module = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / 'builds/rub-2018.2.19f1-vita/SymbolFiles/il2CppAssemblies.suprx'
+    if len(sys.argv) > 2:
+        module = Path(sys.argv[2])
+    else:
+        sys.path.insert(0, str(ROOT / 'tools' / 'downgrade'))
+        import build_symbols
+
+        module = build_symbols.for_log(log)
+        if module is None:
+            module = ROOT / 'builds/rub-2018.2.19f1-vita/SymbolFiles/il2CppAssemblies.suprx'
+            print(f"WARNING: no kept symbols for this log's build (no result beside it, or not kept): {module.relative_to(ROOT)}")
+        else:
+            print(f'symbols: {module.relative_to(ROOT)}')
     symbols = subprocess.run([PSP2BIN, str(module), '-dsy', '-c'], capture_output=True, text=True, errors='replace').stdout
     ref_symbol = next(int(line.split()[0], 16) for line in symbols.splitlines()
                       if line.endswith(' ' + REF_NAME) and 'branch shim' not in line)

@@ -59,9 +59,10 @@ Results from two requests are on two builds unless their `build` is the same.
 
 `uv run tools/console/runner.py run` (the console and build owner, from the main checkout):
 
-1. Reads the queue, drops what fails the checks (printed), orders by priority.
-2. Takes `vita-device` for the whole request as `runner: <name> (<n> runs, at most <m> min)`.
+1. Reads the queue, drops what fails the checks (printed), orders by priority, and takes the first request. It reads the queue again before each request, so a request filed meanwhile joins by its priority.
+2. Holds `vita-device` only per step, so other ports' sessions get the console between runs (`lock.py` queues waiters in arrival order): one short hold `runner: <name> sync (short)` for step 3, then one hold per run, `runner: <name>/<run> (run <i> of <n>, at most <m> min)`. A multi-scene run still holds the console for all its scenes; split long runs so each stays short.
    It waits for every holder and identifies a person's hold (`user: ...` or `USER`).
+   The runs done so far are kept in `work/console-results/<name>/.session.json` with the build they ran on. A runner that is stopped and started again picks up after the last finished run if the build is the same, and starts the request over if `builds/` or its module changed. A run that finds the console or the build changed since the sync asks for the sync again first.
 3. Holds a `vita-build` reader lock while it fingerprints the build, composes the module over a hard-linked copy of `builds/` if needed, and syncs changed files.
    It reuses a composed build when the data and module files match the previous composition.
 4. Per run: `vita.py args` with the run's flags and a `-rub-tag <request>-<run>-<random-id>`, `vita.py launch`, then every 20 s `do "nosleep on; screen on"` and `perf` (kept as `<run>.perf.N`), and from 60 s every 30 s the log.
@@ -72,7 +73,7 @@ Results from two requests are on two builds unless their `build` is the same.
    Then it saves the log to `work/console-results/<name>/<run>.log`, quits the game and clears the launch flags.
 5. Battery: before each run, under 30 % (`--min-battery`), it stops and posts "charge the console" in the Log.
 6. Checks for a frame summary of each requested scene, load and scene timeouts, and enough measured frames.
-   Fight runs verify the target was in reach (< 10) for at least 80 % of the fight and compare each target's HP with its own starting HP.
+   Fight runs verify the target was in reach (< 10) for at least 80 % of the fight and compare each target's HP with its own starting HP; the level boss's `bosshp=` falling counts too (the bot fighting a part: PlagueRoot's snakes count PlagueRootCore down).
    The log must be free of game errors and show that the requested flags and A/B sets took effect.
    The game's speed too (timing, `compat/GameSpeed.cs`): the scene's and each A/B set's `speed=` (game seconds per real second at time scale 1) within 1 +- 0.03, and `speed=` present at all when the run has a setting that can change it ([performance.md](performance.md#measurement-protocol), rule 9). The tables get a game speed column.
    A run that fails a check is marked invalid in the table, with the reason; it is kept, not rerun.
