@@ -749,8 +749,8 @@ def sync_tree(source: Path, destination: Path, overlay: dict, excluded: set, kno
 
 
 def same_time(stat, other):
-    """Whether two walk() entries are files of one size and modification second (copy2 keeps both)."""
-    return other is not None and stat[0] == other[0] and stat[1] // 10**9 == other[1] // 10**9
+    """Whether two walk() entries have the same size and timestamp (copy2 keeps both)."""
+    return stat == other
 
 
 def copy_if_changed(source: Path, target: Path, known: dict | None = None, key: str = ''):
@@ -1694,9 +1694,8 @@ def writes_vita_build(stage, platform):
 
 def check_lock(stage=None, platform='vita'):
     """Every stage writes in work/, builds/ or artifacts/, which other jobs share: one pipeline.py at a
-    time, under lock.py run (which sets RUB_LOCKS). Without it, stop while another run holds a build
-    lock, and warn otherwise (also for a lock taken without run, or by an older lock.py, whose holder
-    can't be told from this process's parents). Every run this process is in counts (lock.held_here), so
+    time, under lock.py run (which sets RUB_LOCKS) or an explicit manual hold (RUB_HOLDER).
+    If needed, run the stage under a new build lock. Every inherited run counts (lock.held_here), so
     `lock.py run vita-build -- lock.py run vita-device -- ... pipeline.py` runs under its own vita-build. A
     stage that writes the PS Vita build (writes_vita_build) needs vita-build itself: pc-build doesn't wait
     for a sync's reader (lock.py), which would get files rewritten as it sends them. No stage (a script's
@@ -1706,7 +1705,7 @@ def check_lock(stage=None, platform='vita'):
     needed = 'vita-build' if platform == 'vita' or writes_vita_build(stage, platform) else 'pc-build'
     command = f'uv run tools/downgrade/lock.py run {needed} "<you>: <purpose>" --wait 1800 -- '
     command += 'uv run tools/downgrade/pipeline.py ...'
-    here = set(lock.held_here())
+    here = {name for name in lock.BUILD_LOCKS if lock.ours(name)}
     if here & set(lock.BUILD_LOCKS):
         if writes_vita_build(stage, platform) and 'vita-build' not in here:
             sys.exit(
@@ -1714,14 +1713,8 @@ def check_lock(stage=None, platform='vita'):
                 f'run it under vita-build: {command}'
             )
         return
-    held = [name for name in lock.BUILD_LOCKS if lock.holder_of(name) and not lock.stale(name)]
-    holders = ', '.join(f'{name} ({lock.holder_of(name)})' for name in held)
-    if any(lock.process_of(name) for name in held):
-        sys.exit(f'Held by another run: {holders}. Wait for it: {command}')
-    if held:
-        log(f'WARNING: {holders} held; unless that is this job, run: {command}')
-    else:
-        log('Note: not run under lock.py run, so another job could start a pipeline at the same time')
+    holder = f'pipeline {os.getpid()}: {stage}'
+    sys.exit(lock.run(needed, holder, 0, [sys.executable, __file__, *sys.argv[1:]]))
 
 
 def main():

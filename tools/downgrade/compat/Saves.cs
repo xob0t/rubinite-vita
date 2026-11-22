@@ -14,6 +14,7 @@ namespace RubCompat
     public static class Saves
     {
         const string VitaFolder = "ux0:data/Rubinite";
+        static readonly object replaceGate = new object();
 
         static bool Desktop
         {
@@ -74,8 +75,8 @@ namespace RubCompat
         // soon after waking would keep the old date).
         // File.Replace. The PS Vita's IL2CPP (os/PSP2/File.cpp, ReplaceFile) maps a null backup name to
         // "app0:/Media" and renames the destination onto it, which the read-only app folder refuses
-        // (UnauthorizedAccessException), so no setting or save was ever replaced. There the destination
-        // goes to the backup or is deleted, and the source is renamed in its place.
+        // (UnauthorizedAccessException), so no setting or save was ever replaced. Keep the previous contents
+        // in the backup or a temporary file until the replacement succeeds.
         public static void Replace(string source, string destination, string backup)
         {
             Replace(source, destination, backup, false);
@@ -88,18 +89,61 @@ namespace RubCompat
                 File.Replace(source, destination, backup, ignoreMetadataErrors);
                 return;
             }
+            lock (replaceGate)
+            {
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        ReplaceVita(source, destination, backup);
+                        return;
+                    }
+                    catch (IOException e)
+                    {
+                        // DataSaver deletes the destination after its last IOException. Retry here so
+                        // a sustained I/O failure leaves the previous save in place.
+                        if (attempt >= 5) throw new InvalidOperationException("File.Replace failed for " + destination, e);
+                        System.Threading.Thread.Sleep(40);
+                    }
+                }
+            }
+        }
+
+        static void ReplaceVita(string source, string destination, string backup)
+        {
             if (!File.Exists(source)) throw new FileNotFoundException("File.Replace: no source file", source);
             if (!File.Exists(destination)) throw new FileNotFoundException("File.Replace: no destination file", destination);
-            if (!string.IsNullOrEmpty(backup))
+
+            bool temporary = string.IsNullOrEmpty(backup);
+            string previous = backup;
+            if (temporary)
             {
-                if (File.Exists(backup)) File.Delete(backup);
-                File.Move(destination, backup);
+                string stem = destination + ".rub-previous";
+                previous = stem;
+                for (int i = 1; File.Exists(previous) || Directory.Exists(previous); i++)
+                    previous = stem + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
-            else
+            else if (File.Exists(previous))
             {
-                File.Delete(destination);
+                File.Delete(previous);
             }
-            File.Move(source, destination);
+
+            File.Move(destination, previous);
+            try
+            {
+                File.Move(source, destination);
+            }
+            catch
+            {
+                try { File.Move(previous, destination); }
+                catch (Exception e) { Debug.LogWarning("RUB_SAVES previous file retained at " + previous + ": " + e.Message); }
+                throw;
+            }
+            if (temporary)
+            {
+                try { File.Delete(previous); }
+                catch (Exception e) { Debug.LogWarning("RUB_SAVES could not remove " + previous + ": " + e.Message); }
+            }
         }
 
         public static DateTime Now()

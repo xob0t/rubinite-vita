@@ -6,6 +6,7 @@ MD4("s\\0\\0\\0" + namespace + name).
 """
 
 import re
+import shutil
 import struct
 from functools import cached_property
 
@@ -80,14 +81,24 @@ class Scripts:
     @cached_property
     def managed(self):
         """A folder with every assembly the models can need: the project's DLLs and Unity's."""
+        import il2cpp
+        import managers
+
         folder = WORK / 'managed'
         folder.mkdir(parents=True, exist_ok=True)
-        sources = [*(self.project / 'Assets').rglob('*.dll'), *UNITY_MANAGED.glob('*.dll')]
-        sources += EXTENSIONS.glob('*/*.dll')
-        for src in sources:
-            dst = folder / src.name
-            if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
-                dst.write_bytes(src.read_bytes())
+        extensions = [d.path for d in managers.dlls(self.project) if d.kind == managers.EXTENSION]
+        # Where the editor ships more than one variant, use the same DLL as IL2CPP for the player extensions.
+        sources = {p.name: p for p in extensions}
+        sources.update((p.name, p) for p in il2cpp.extension_dlls())
+        sources.update((p.name, p) for p in sorted(UNITY_MANAGED.glob('*.dll')))
+        sources.update((p.name, p) for p in il2cpp.project_plugins(self.project))
+        for dst in folder.glob('*.dll'):
+            if dst.name not in sources:
+                dst.unlink()
+        for name, src in sources.items():
+            dst = folder / name
+            if not dst.exists() or dst.read_bytes() != src.read_bytes():
+                shutil.copy2(src, dst)
         return folder
 
     def load_models(self, classes):

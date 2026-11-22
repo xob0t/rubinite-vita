@@ -200,12 +200,17 @@ Numbers taken with no input are marked "idle, no input": the player stands, usua
 
 | Flag | What it does |
 | --- | --- |
-| `-rub-autoplay [fight]` | In a level, the bot first walks to what starts the fight: the level's `PlayerSensorCondition` triggers, then the boss's place, then `bossAppearPoint`, steering around walls with 2D raycasts. It then fights the target, which is `LevelManager.boss`, else the nearest live enemy. A target that takes no damage for 8 s within reach is left for another one (PlagueRoot's core, which takes none, gives way to its body segments). Fighting means attack combos (Square), a dodge every 2-4 s (Cross; across, away from or through the boss), aiming with R held toward the boss and then shooting (Circle), critical strikes (L) after aiming, healing (D-pad up) under 55 % HP when there are bottles, and short moves around the arena. While the game is in cutscene mode, or the player can't move or is hidden, it presses Cross and Square every 0.7 s. The game has no jump. |
+| `-rub-autoplay [fight]` | In a level, the bot first walks to what starts the fight: the level's `PlayerSensorCondition` triggers, then the boss's place, then `bossAppearPoint`, steering around walls with 2D raycasts. It then fights the target, which is `LevelManager.boss`, else the nearest live enemy. KingCore (Queen) is fought through his puppet `QueenCore`, whose hits drain his HP; he stays up the stage out of reach. On the way to a target more than 2.5 units off it steers around walls the same way (EyesTree's ground roots pinned the player before). A target that takes no damage for 8 s within reach, or for 15 s at all, is left for another one (PlagueRoot's core, which takes none, gives way to its body segments); the level boss's HP falling counts as damage whatever the bot hits. Fighting means attack combos (Square), a dodge every 2-4 s (Cross; across, away from or through the boss), aiming with R held toward the boss and then shooting (Circle), critical strikes (L) after aiming, healing (D-pad up) under 55 % HP when there are bottles, and short moves around the arena. While the game is in cutscene mode, or the player can't move, is talking or is hidden, it presses Cross and Square (Triangle while talking) every 0.7 s. The game has no jump. |
 | `-rub-autoplay walk` | Walks left and right, a little up or down every other leg, for the hub. |
+| `-rub-autoplay tutorial` | TutorialLevel by its own objectives (`TutorialSystem`, read by reflection). Between lessons it walks to the master when his dialogue is waiting and presses Triangle, then walks to the training dummy (the lesson starts within 8 units). Lesson 1: attacks and a dash on each of the dummy's attacks. Lesson 2: the Focus pop-ups paged with R, Focus (R held) on the dummy until a mark, a Critical (L) in reach, then marks and criticals on the idle and the attacking dummy. Lesson 3: Focus until the dummy throws its waiting projectile, a dash through it, then perfect dodges of its attacks with Focus held. Lesson 4: the healing bottle (D-pad up). Lesson 5: the dummy beaten. Then the passage the tutorial opens, the next scenes, and the hub (`NamelessChurch`), where it stops. It dodges as `-rub-autoplay-win` does. `-rub-god` is ignored (the tutorial turns death off itself). Lines: `RUB_AUTOPLAY tutorial lesson <n> (<name>)`, `... step <s>`, `... lesson <n> done (<name>)`, `tutorial done`, `tutorial reached the hub`. |
+| `-rub-autoplay-win` | Plays to win, without `-rub-god` (ignored with this flag). Instead of the timed dodges it dashes when an enemy attack trigger or projectile is within half a unit of the player now or a frame ahead, and at once when the game holds a hit in its perfect-dodge window (`PlayerCore.isPerfectDodgeChecking`: 4 fixed steps after the hit, a dash then is a perfect dodge). It spends Focus marks on critical strikes in reach, best right after a perfect dodge, and heals under 50 %. Implies `-rub-autoplay`. On Vita3K's 8-15 fps several fixed steps pass in one frame, so fewer dodges come in time than on the console. |
+| `-rub-autoplay monkey`, `-rub-smoke [secs]` | The smoke test's player and its watchdog (docs/emulator.md, "Smoke test"; `tools/console/smoke.sh`). Not a timing load: it mashes. |
 | `-rub-autoplay-seed <n>` | Seeds the schedule (default 1). |
 | `-rub-god` | Turns off the level's own "can die" switch (`LevelManager.enableDead`, which the tutorial also uses). Puts the player's HP back to full when it falls under 45 %, and the level boss's back to 40 % of its start when it falls under 20 %. A run then stays in the fight for as long as it lasts. Each refill is counted (`god`, `bossfloor`). With the switch off, fire's direct hits don't land; the burning debuff still does. |
 
-`RUB_AUTOPLAY` lines: one at the start, one at each phase change (wait, cutscene, explore, fight, walk), and one every 5 s. The 5 s line counts the events since the last line and gives the damage dealt, the player's HP, state and position, and the target's type, HP, starting HP and distance.
+Fight-bot checks on Vita3K: two instances at most. With eight in parallel the game runs at about 4.7 fps and the bot barely damages anything (PlagueRoot 0, Beast 2 HP in 110 s); with two (9-14 fps) Beast went 200 to 52 in 300 s, Witch 660 to 463, Master 500 to 410, Nestling 400 to 305, Queen 420 to 373, Ghost 360 to 313, PlagueRoot's snake 120 to 37 (2026-11-22, the merged code of vita-port a559c47).
+
+`RUB_AUTOPLAY` lines: one at the start, one at each phase change (wait, cutscene, explore, fight, walk, tutorial, hub), and one every 5 s. The 5 s line counts the events since the last line (`talk`, `perfect`, `threat` among them: Triangle to the master, PerfectDashing states, dodges of a threat) and gives the damage dealt, the player's HP, state and position, the target's type, HP, starting HP, distance and Focus marks, and the level boss's HP when the target is another. `RUB_AUTOPLAY stuck:` comes when the fight's HP (the level boss's while it lives, else the target's) hasn't changed for 20 s, and again every 20 s, with the player's transform, body, state and the camera. `RUB_AUTOPLAY win:` comes when the level boss dies.
 
 Frame-time distribution (`FrameStats` in `Autoplay.cs`, called from Diag):
 - Each heartbeat adds `p50`, `p95`, `p99` (ms) and `over16`, `over33`, `over50`. These count frames that missed 1, 2, or 3 or more vsyncs, meaning longer than 20.8, 37.5 and 54.2 ms; the extra quarter frame absorbs the timer's jitter around 16.7 ms. With `-rub-autoplay` the heartbeat also adds `fightFrames`.
@@ -940,6 +945,63 @@ Unity's API is the main thread's only, for the game's scripts as for RubCompat, 
 - The Animators and particle systems: 2018.2 schedules their evaluation as jobs where there are workers, the main thread joining in; how much of the Director steps the two workers take is what `RUB_THREADS` shows (busy workers during them, or idle ones).
 - The rendering's main-thread part (culling, sorting, command building): the project has no graphics jobs for the PS Vita (`m_BuildTargetGraphicsJobs: []`) and the render thread already takes the GPU submission; fewer renderers is the lever (above).
 - Game code that only computes (no Unity calls) could run on a worker thread, but the game's per-frame work is engine calls (OverlapCollider, transforms, GetComponent), so there is little of it.
+
+## Round 5: the GPU side (perf5)
+
+The GPU and rendering half of the fights' frame (perf5, 2026-11-21/22; perf4 has the CPU half).
+The question for each fight is how much of its frame waits on the GPU, and which layers the GPU spends it on.
+
+### GPU or CPU, under fight load
+
+Console, 2026-11-22 00:12-00:38, builds/ of acba1e8 (the arena fix), the bot fighting, `-rub-ab gpu-mhz=222/166 every 20` (A B B A in the same fight) with `-rub-threads 10` (work/console-results/perf5-gpu-split.md).
+A GPU-bound frame grows by up to a third at 166 MHz; a CPU-bound one doesn't change.
+
+| Fight | 222 MHz, ms | 166 MHz, ms | `render` (FinishFrameRendering), ms | Bound by |
+| --- | --- | --- | --- | --- |
+| NestlingLevel | 41.8 | 45.0 | 8.3 | partly the GPU (about 3 ms of wait) |
+| EyesTreeLevel | 53.7 | 50.9 | 15.5 | the main thread |
+| PlagueRootLevel | 74.1 | 70.4 | 15.3 | the main thread (2D physics 16.1) |
+| WitchLevel | 51.7 | 52.5 | 17.4 | the main thread |
+| BeastLevel | 36.8 | 35.6 | 10.2 | the main thread |
+| GhostLevel | 39.4 | 38.7 | 8.7 | the main thread |
+
+The main thread is 85-90 % busy, the render thread (UnityGfxDeviceWorker) 17-22 %, the two job workers 20-34 % each.
+So under fight load the rendering cost is the main thread's own work in FinishFrameRendering (culling, sorting and the command stream per camera and renderer, the overlay canvases), not a wait for the GPU: the idle runs' GPU-bound EyesTree and Nestling (perf3) aren't any more, because the fight's CPU work grew past the GPU's.
+What cuts it is fewer renderers, cameras and material changes, not cheaper pixels; a smaller back buffer can only help Nestling.
+
+### What the GPU has to draw
+
+`cover=` (Diag's heartbeat) is the screens of fill the visible renderers' rectangles add up to, clipped to the screen; RUB_COVER lists the largest by key, `Name@SortingLayer/Shader`.
+Vita3K, instance 9, the 19:49 data, the bot fighting (`-rub-autoplay -rub-god`), `-rub-visible-top -rub-render-census 20`; logs work/perf5/emu/census-*/ and w1 (Witch).
+The light masks count at the screen's size, though LightMaskCamera draws them into LightingMap at a quarter of it.
+
+| Fight | cover, screens | Main camera renderers | The largest layers (screens) |
+| --- | --- | --- | --- |
+| EyesTreeLevel | 30-40 | 278 (114 2DxFX) | light_mask 4.6, HugeFadeCircle 2.2, SpriteMask `light_` 2.0, LightMask 1.6, DoodleDraw `Note` 1.4, MergedLight (Overlay2xMultiply) 1.3, RoarDistortion 1.1, additive smoke 1.9, five full-screen background layers (Sky, Later, Shadow, Mid, Front) |
+| PlagueRootLevel | 15-21 | 126 | light_mask 3.4-3.8, Ripple Distortion_NamedGrab 1-1.4, poisonWater (PoisonGroundShader) 1, ShadowInWater 1 + 1, AllIn1 Underwater/Darken/Platform 2-3, GlobalLight 1, SpriteMask Mask_Outside/Inside 1.5 |
+| BeastLevel | 11-19 | 107 (50 2DxFX) | light_mask 2.6, static trunks 1.9, light_fade 1, ground 1 |
+| WitchLevel | 8-15 | 91 | Light 1.3, EnvironmentFX particles 1, backgrounds 3; no WaterReflection on screen in the fight (its 42 renderers are elsewhere in the level) |
+| NestlingLevel | 17-27 | 66 | light masks into LightingMap 7.6 (LightMask 3.2, ForegroundLightMask 1.9, static 2.4), Light glows 2.3 + the static candle glows' mesh, GlobalLight 1, Magma (2DxFX Liquid) 1, Sketch 1, two foregrounds 1.9, baked-fire candles 0.9 |
+| MasterLevel | 16-30 | 61 | SpriteMasks (stencil) 5.4 (Mask 3.2, StrikeFXMask 1.3, Mask 1.0), particle layers 2, Black 1, floor/water layers 3-4 |
+| GhostLevel | 3-14 | 70 | cloud particles 1, Distortion 0.5, baked fire 0.4 |
+
+A static sprite mesh (`RubStatic_*`) counts at most one screen however much its sprites overlap, so Nestling's candle glows (211 sprites, 4.1 screens at full size by the render agent's count) show as 1.
+
+PlagueRoot's PoisonGroundMaskCamera and ShadowInPlatformMaskCamera drew 0 renderers in every census of the fight, yet each clears and stores a screen-size target every frame: perf4's `-rub-mask-throttle` (the game's PlagueRootMaskCameraThrottle) is the cut, to be measured.
+The shader graphs left on screen in the fights are cheap per pixel (ShadowInWater and PoisonGround read two textures each); after perf3's fire and caustics the cost is the number of full-screen layers, not one dear shader.
+
+### Probes and switches (Render.cs: Perf5)
+
+| Flag | What | Default |
+| --- | --- | --- |
+| `-rub-ab hide=none/<keys>` | MultiRun switch: set B turns off the renderers whose Perf3 key matches any of the comma-separated regexes (write `.` for the key's `/`), set A turns them back on, in the same fight. Only the renderers there at the switch; each switch scans in both sets alike. One `-rub-scenes` run can price one layer per scene. Logs `RUB_PERF5 hide <keys>: <n> of <m> renderers off ...` | probe |
+| `-rub-resolution <w>x<h>\|game`, `-rub-ab resolution=game/720x408` | The back buffer's size through `Screen.SetResolution`: the PS Vita's display scales a smaller frame buffer to the screen, and every layer costs (w*h)/(960*544) of its fill. A picture trade-off, measured first. | game |
+| `-rub-static-bake on [scale]` | Experiment: static `Sprites/Default` groups of the static sprite meshes whose sprites cover their 256-texel tiles 2x or more are drawn once into those tiles and shown as one quad each (premultiplied). On Windows the candle glows cover only 1.4x their tiles, so no group qualifies: off. | off |
+
+### Console requests
+
+- work/perf5/req/2340-perf5-gpu-split.json: GPU 222 against 166 MHz in the same fight (A B B A, 20 s) in all six fights, on builds/.
+- work/perf5/req/2350-perf5-layers.json: in EyesTree, PlagueRoot and Nestling, the back buffer at 720x408, the big single layers, the light masks, the SpriteMasks and the whole Background sorting layer, each priced with `hide`.
 
 ## What to try next, in order
 

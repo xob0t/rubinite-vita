@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -175,6 +176,13 @@ namespace RubCompat
                     Physics2D.positionIterations = pos;
                     return true;
                 }, () => Physics2D.velocityIterations.ToString(Inv) + "," + Physics2D.positionIterations.ToString(Inv)),
+            // perf5: renderers off by key for set B (Render.cs' Perf5; '.' for the key's '/')
+            Switch_("hide", "renderers whose 'Name@SortingLayer/Shader' key matches the regex off (none: all back on; perf5)",
+                v => Perf5.SetHide(v), () => Perf5.ReadHide()),
+            Switch_("resolution", "the back buffer's size: game or <w>x<h> (Screen.SetResolution; perf5)",
+                v => Perf5.SetResolution(v), () => Perf5.ReadResolution()),
+            Switch_("mask-scale", "the screen masks' size cap (LightingMap or -rub-mask-scale's names): game or a share of the screen (perf5)",
+                v => Perf5.SetMaskScale(v), () => Perf5.ReadMaskScale()),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",
                 v => { int n; if (!Whole(v, out n) || n < 0 || n > 2) return false; QualitySettings.vSyncCount = n; return true; },
                 () => QualitySettings.vSyncCount.ToString(Inv)),
@@ -261,7 +269,7 @@ namespace RubCompat
         int index = -1;                  // the -rub-scenes entry running (or asked for)
         float askedAt, loadedAt = -1f, lastFrameAt = -1f, started;
         string current;                  // the scene being measured (-rub-scenes' entry, or -rub-ab's active scene)
-        bool waitingForLoad, finished;
+        bool waitingForLoad, cleaning, finished;
         Histogram sceneHist = new Histogram();
         double sceneFightMs;
 
@@ -367,15 +375,29 @@ namespace RubCompat
                 // leaves it to the game.
                 if (index > 0 && clean)
                 {
-                    Resources.UnloadUnusedAssets();
-                    GC.Collect();
-                    Debug.Log("RUB_SCENES clean " + scene.name + ": UnloadUnusedAssets + GC.Collect");
+                    cleaning = true;
+                    StartCoroutine(CleanScene(scene.name));
                 }
             }
             else if (scene.name != current)
             {
                 if (abStarted) EndAb();
                 BeginScene(scene.name);
+            }
+        }
+
+        IEnumerator CleanScene(string scene)
+        {
+            try
+            {
+                yield return Resources.UnloadUnusedAssets();
+                Gc.CleanScene();
+                Debug.Log("RUB_SCENES clean " + scene + ": UnloadUnusedAssets + GC.Collect");
+            }
+            finally
+            {
+                lastFrameAt = Time.realtimeSinceStartup;
+                cleaning = false;
             }
         }
 
@@ -413,7 +435,7 @@ namespace RubCompat
                 Next(now);
                 return;
             }
-            if (current == null || loadedAt < 0f || waitingForLoad) return;
+            if (current == null || loadedAt < 0f || waitingForLoad || cleaning) return;
             if (memoryAt > 0f && now >= memoryAt)
             {
                 memoryAt = -1f;

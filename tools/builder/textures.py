@@ -581,7 +581,8 @@ def sprite(asset, placement, file_name, file_id=SPRITE_FILE_ID, project=PROJECT)
     # Outline points are relative to the rect's centre; positions are in units from the pivot.
     cx, cy = width / 2 - px, height / 2 - py
     data = b''.join(struct.pack('<3f', f32((ox + cx) / ppu), f32((oy + cy) / ppu), 0) for ox, oy in positions)
-    vertex_data = data + bytes(8 * len(positions))  # the UVs, left zero
+    # VertexData starts each stream on a 16-byte boundary; the second stream's UVs are left zero.
+    vertex_data = data + bytes(-len(data) % 16 + 8 * len(positions))
     channels = [{'stream': 0, 'offset': 0, 'format': 0, 'dimension': 0} for _ in range(14)]
     channels[0]['dimension'] = 3
     channels[4].update(stream=1, dimension=2)

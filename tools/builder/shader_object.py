@@ -859,35 +859,40 @@ MISSING = object()
 TARGET_OF = {v: k for k, v in psp2cgc.REQUIREMENTS.items()}
 
 
-def cache_path(text, shader_dir, stage, entry, target, keywords):
-    key = repr(('bindings-3', text, str(shader_dir), stage, entry, target, sorted(keywords)))
-    digest = hashlib.sha256(key.encode()).hexdigest()
+INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
+
+
+@cache
+def compiler_fingerprint():
+    """The compiler and Python code that produce the cached GXP and its binding data."""
+    folder = Path(__file__).parent
+    files = [psp2cgc.PSP2CGC, *(folder / name for name in ('psp2cgc.py', 'shader_bindings.py', 'gxp.py'))]
+    return [hashlib.sha256(path.read_bytes()).hexdigest() for path in files]
+
+
+def include_fingerprint(text, shader_dir):
+    """Hash literal includes transitively, including the candidates in every search directory."""
+    roots = psp2cgc.include_dirs(shader_dir)
+    pending = [(name, roots) for name in INCLUDE.findall(text)]
+    found = {}
+    while pending:
+        name, dirs = pending.pop()
+        for directory in dirs:
+            path = directory / name
+            if path in found or not path.is_file():
+                continue
+            path = path.resolve()
+            if path in found:
+                continue
+            data = path.read_bytes()
+            found[path] = hashlib.sha256(data).hexdigest()
+            pending.extend((child, [path.parent, *roots]) for child in INCLUDE.findall(data.decode(errors='replace')))
+    return sorted((str(path), digest) for path, digest in found.items())
+
+
+def cache_path(key, stage, entry, target, keywords):
+    digest = hashlib.sha256(repr((key, stage, entry, target, sorted(keywords))).encode()).hexdigest()
     return CACHE / digest[:2] / f'{digest}.pickle'
-
-
-def compile_at(text, shader_dir, stage, entry, target, keywords, level):
-    """psp2cgc.compile at another optimization level (it always uses -O3): (gxp, sdb) or None."""
-    import subprocess
-
-    vertex = stage == 'vp'
-    defines = psp2cgc.TARGET[target] + psp2cgc.PLATFORM + [k + '=1' for k in keywords]
-    defines += ['UNITY_VERSION=201839', 'SHADER_STAGE_VERTEX=1' if vertex else 'SHADER_STAGE_FRAGMENT=1']
-    defines += psp2cgc.AVAILABLE
-    psp2cgc.TMP.mkdir(parents=True, exist_ok=True)
-    src = psp2cgc.TMP / f'GXM_{"VP" if vertex else "FP"}_{uuid.uuid4().hex[:16]}'
-    out, sdb = src.with_suffix('.gxp'), src.with_suffix('.sdb')
-    src.write_bytes(text.encode())
-    command = [str(psp2cgc.PSP2CGC), str(src), level, '-W3', '-fastmath', '-pedantic', '-fx', '-nofastint']
-    command += ['-D' + d for d in defines]
-    includes = [shader_dir, PROJECT, psp2cgc.CGINCLUDES, psp2cgc.PSP2_PLAYER / 'CgBatchPlugins64' / 'include']
-    command += [f'-I{d}' for d in includes]
-    command += ['-profile', 'sce_vp_psp2' if vertex else 'sce_fp_psp2', '-entry', entry, '-o', str(out)]
-    command += ['-xmlsdb', str(sdb)]
-    result = subprocess.run(command, capture_output=True, cwd=PROJECT, check=False)
-    data = (out.read_bytes(), sdb.read_text(encoding='utf-8')) if result.returncode == 0 and out.exists() else None
-    for path in (src, out, sdb):
-        path.unlink(missing_ok=True)
-    return data
 
 
 def compile_program(text, shader_dir, stage, entry, target, keywords):
@@ -902,7 +907,7 @@ def compile_program(text, shader_dir, stage, entry, target, keywords):
     # (Hidden/Internal-DepthNormalsTexture's tree passes come out of -O1).
     if result is None and 'internal compiler error' in log:
         for level in ('-O2', '-O1', '-O0'):
-            result = compile_at(text, shader_dir, stage, entry, target, sorted(keywords), level)
+            result, _ = psp2cgc.compile_shader(text, shader_dir, stage, entry, target, sorted(keywords), level)
             if result is not None:
                 break
     if result is None:
@@ -965,7 +970,10 @@ def cached(path):
 def compile_jobs(text, shader_dir, jobs, pool):
     """[(binding data, code bytes) or None] for [(stage, entry, target, keywords)]. Results are
     kept under WORK, keyed by everything psp2cgc sees."""
-    paths_ = [cache_path(text, shader_dir, *job) for job in jobs]
+    if not jobs:
+        return []
+    key = ('bindings-4', text, str(shader_dir), compiler_fingerprint(), include_fingerprint(text, shader_dir))
+    paths_ = [cache_path(key, *job) for job in jobs]
 
     def run(i):
         result = compile_program(text, shader_dir, *jobs[i])
