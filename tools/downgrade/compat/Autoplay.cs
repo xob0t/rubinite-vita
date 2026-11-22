@@ -52,7 +52,8 @@ using UnityEngine.SceneManagement;
 // -rub-autoplay-walk-in   fight and monkey walk to the fight's sensor instead of the default warp: once the level's
 //                         walk-in cutscene hands her back, the player is put inside the sensor that starts the
 //                         fight ('RUB_AUTOPLAY warp <from> -> <to> <sensor>'), so the boss's cutscene and the fight
-//                         start within seconds. The first Fight line says how long after the scene load it came.
+//                         start within seconds; cutscenes are skipped the game's way (Start held over 1 s). The first
+//                         Fight line says how long after the scene load it came.
 // -rub-autoplay-seed <n>  the schedule's seed (default 1): same seed, same sequence of decisions.
 // -rub-god                so a long run stays in the fight (checked 10 times a second, by reflection): the level's own
 //                         'can die' switch is off (LevelManager.enableDead's GameObject, which the game turns off in
@@ -77,7 +78,7 @@ namespace RubCompat
     public class Autoplay : MonoBehaviour
     {
         // Unity's PS Vita buttons as the native device reads them (KeyCode.JoystickButton0 + n).
-        const int Cross = 0, Circle = 1, Square = 2, Triangle = 3, L = 4, R = 5, Up = 8;
+        const int Cross = 0, Circle = 1, Square = 2, Triangle = 3, L = 4, R = 5, Start = 7, Up = 8;
         const int JoystickButton0 = 330;
         static readonly string[] EventNames = { "attack", "dash", "dodge", "aim", "shoot", "crit", "heal", "move", "skip", "god", "bossfloor", "talk", "perfect", "threat" };
         const int EvAttack = 0, EvDash = 1, EvDodge = 2, EvAim = 3, EvShoot = 4, EvCrit = 5, EvHeal = 6, EvMove = 7, EvSkip = 8, EvGod = 9, EvBossFloor = 10,
@@ -381,6 +382,7 @@ namespace RubCompat
                 nextDodge = now + Range(2f, 4f);
             }
             InFight = phase == Phase.Fight || phase == Phase.Walk || (phase == Phase.Tutorial && lesson >= 0);  // walk: the walking frames count as the 'fight' total
+            if (warpOn) SkipCutscene();
             if (mode == Mode.Monkey)
             {
                 if (player != null || levelNoPlayer) Monkey();
@@ -940,6 +942,42 @@ namespace RubCompat
                 return false;
             }
             return true;
+        }
+
+        // Fight load also skips cutscenes the game's own way (SkipCheck: Option, Start on the PS Vita, held over 1 s
+        // after a release): Start held 1.3 s, released 0.3 s, while the game is in cutscene mode. A pause menu
+        // that opens anyway outside a cutscene is closed with Circle (Back).
+        static Member mcInstance, mcCurrent;
+        float skipCycleStart = -1f, nextMenuClose;
+        int skips;
+
+        void SkipCutscene()
+        {
+            bool inCutscene = cutscene || levelNoPlayer;
+            if (inCutscene)
+            {
+                if (skipCycleStart < 0f) skipCycleStart = now;
+                float t = Mathf.Repeat(now - skipCycleStart, 1.6f);
+                if (t < 1.3f) hold[Start] = true;
+                else if (t - 1.3f < Time.unscaledDeltaTime * 1.5f) skips++;
+                return;
+            }
+            skipCycleStart = -1f;
+            if (player == null || now < nextMenuClose) return;
+            if (mcInstance == null)
+            {
+                Type menuCore = FindType("MenuCore");
+                mcInstance = Member.Find(menuCore, "Instance");
+                mcCurrent = Member.Find(menuCore, "currentMenu");
+            }
+            object core = mcInstance == null ? null : mcInstance.Get(null);
+            var menu = core == null || mcCurrent == null ? null : mcCurrent.Get(core) as UnityEngine.Object;
+            if (menu != null && menu.GetType().Name == "Option")  // the pause menu (MenuCore opens it on a Start press outside cutscenes)
+            {
+                nextMenuClose = now + 1f;
+                Tap(Circle, -1);
+                Debug.Log("RUB_AUTOPLAY closed the pause menu " + menu.name + " (a Start press as a cutscene ended) at " + T());
+            }
         }
 
         void SetGoal(string name)
