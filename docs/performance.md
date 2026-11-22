@@ -904,6 +904,19 @@ The step count is the clear win: 2.8-3.4 ms of physics in EyesTree, Nestling and
 At vsync 2 a frame over 33.3 ms still waits for a third vblank, so where the rest of the frame is over 33 ms, part of the physics saving doesn't show in the frame time.
 The static cuts take EyesTree's Director animation from 7.0 to 4.7 ms (the focus-ring throttle and the TreeRoot idle sleep, both EyesTree's) and the canvases down 0.2-0.8 ms; the two runs are separate sessions, so about 2 ms either way is noise.
 
+### The object pools at a fight's start (`-rub-pool-spread`)
+
+`ObjectPooler.Init` builds the level's whole object pool in one frame as a fight scene starts: every pool's `maximumCount` objects are instantiated (each runs its Awake and OnEnable) and turned off.
+That is 275-739 objects a level (PlagueRoot 739, Ghost 626, Witch 545, Guardian 434, Beast 417, Master 406, Nestling 309, EyesTree 275), and on the console the frame that does it took about 3.7 s of the 6-9 s stall timing saw at BeastAppearCutscene.
+`-rub-pool-spread <ms>` (off by default; rewriter SpreadPoolInit routes Init's loop bound through `Perf4.PoolFirst` and its `poolDictionary.Add` through `Perf4.PoolAdd`) makes one object a pool in Init and the rest in the next frames, at most `<ms>` of each frame, into the same queues.
+A spawn that finds its queue empty meanwhile instantiates on the spot, which the game already does when a pool runs out.
+Windows Beast: 381 objects over 3 frames; Vita3K Beast at 25 ms: Init 1.28 s -> 0.13 s, the rest over 47-51 frames (2.7-2.8 s), the fight normal (reach 93 %, speed 0.999).
+
+### In-session switches (`-rub-ab`)
+
+compat/MultiRun.cs lists perf4's run-time switches next to the others: `fixed-step` (game, Hz or auto), `max-step`, `physics-iter`, `vsync-count`, and `focus-throttle`, `idle-sleep`, `burn-idle` (on/off; Perf4.AbSet: the game's `SwitchFocusBarThrottle.Enabled` and `SwitchAnimatorIdleSleep.GlobalEnabled`, which take over or release their Animators at once).
+The runner reads the switch names from the main checkout's MultiRun.cs, so a request can use the last three only once wt/perf4 is merged.
+
 ### The main thread is the frame
 
 perf5's GPU split (console, bot fighting, GPU 222 against 166 MHz in the same session) found every fight bound by the main thread: 85-90 % busy, the render thread 17-22 %, the job workers 20-34 %; only Nestling has about 3 ms of GPU wait.
