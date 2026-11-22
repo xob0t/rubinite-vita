@@ -24,11 +24,13 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,7 +58,9 @@ GREEN_DATA = '/opt/vita3k/inst/{n}/ux0-data'
 GREEN_APP = '/opt/vita3k/data/Vita3K/ux0/app/{title}'
 
 # ---- the request format ----
-NAME = re.compile(r'^[a-z0-9][a-z0-9-]{1,47}$')
+NAME = re.compile(r'[a-z0-9][a-z0-9-]{1,47}')
+SCENE = re.compile(r'[A-Za-z0-9_-]+')
+TITLE = re.compile(r'[A-Z0-9]{9}')
 # One shell word each, nothing a shell or args.txt could split or eat: batch9's B2 never started with
 # '-rub-hide Canvas:(PlayerUI|BossUI)@' (Log 18:25).
 BAD_ARG = re.compile(r'[()|;&$`<>"\'\\\s*?!{}]')
@@ -69,7 +73,7 @@ PROBES = ('-rub-prof', '-rub-prof-top', '-rub-render-census', '-rub-visible-top'
           '-rub-stall-dump', '-rub-stall-after', '-rub-shot', '-rub-shots', '-rub-memory', '-rub-memory-watch',
           '-rub-particles', '-rub-canvases', '-rub-ui-dirty', '-rub-animators', '-rub-physics-report', '-rub-threads',
           '-rub-directors', '-rub-input-log', '-rub-exceptions', '-rub-mem-top', '-rub-pools', '-rub-watch')
-# The runner's own (it adds them): not in a request's flags.
+# The runner fills in these flags.
 OWN = ('-rub-tag', '-rub-scenes', '-rub-scene', '-rub-ab', '-rub-quit-after', '-rub-autoplay', '-rub-god',
        '-rub-autoplay-seed', '-rub-mute', '-rub-heartbeat')
 # The fight load (docs/performance.md): the bot, god mode, muted, heartbeats, phases.
@@ -81,9 +85,9 @@ PROBE_BASE = ['-rub-mute', '-rub-heartbeat', '5']
 ENGAGED = {
     # the clock as it is after the set ('GPU 166 MHz, target 166', 'GPU 222 -> 166 MHz'), not the target: on Vita3K
     # the clocks stay ('GPU 222 -> 222 MHz (target 166)')
-    '-rub-gpu-mhz': lambda v: rf'CLOCK \w+: GPU (\d+ -> )?{v} MHz' if v != '0' else None,
-    '-rub-cpu-mhz': lambda v: rf'CLOCK \w+: ARM (\d+ -> )?{v} MHz' if v != '0' else None,
-    '-rub-max-step': lambda v: r'RUB_PERF3 maximum delta time',
+    '-rub-gpu-mhz': lambda v: rf'CLOCK \w+: GPU (\d+ -> )?{re.escape(v)} MHz' if v != '0' else None,
+    '-rub-cpu-mhz': lambda v: rf'CLOCK \w+: ARM (\d+ -> )?{re.escape(v)} MHz' if v != '0' else None,
+    '-rub-max-step': lambda v: rf'RUB_PERF3 maximum delta time {re.escape(f"{float(v):.3f}")} s\b',
     '-rub-fixed-step': lambda v: r'RUB_FRAME camera\.main .*fixed step ' + (
         'auto' if v == 'auto' else '0.0160' if v == 'game' else f'{1 / float(v):.4f}' if re.fullmatch(r'[\d.]+', v) else v),
     '-rub-fire': lambda v: rf'RUB_PERF3 fire {v}\b',
@@ -173,6 +177,8 @@ def validate(request, path=None):
     """Problems with a request (empty: it can run). Fills in the defaults."""
     p = []
     where = f'{path.name}: ' if path else ''
+    if not isinstance(request, dict):
+        return [where + 'request: a JSON object']
     for key in ('name', 'requester', 'priority', 'kind', 'runs'):
         if key not in request:
             p.append(f'missing "{key}"')
@@ -180,21 +186,33 @@ def validate(request, path=None):
         return [where + x for x in p]
     if request.get('schema', 1) != 1:
         p.append('schema must be 1')
-    if not NAME.match(str(request['name'])):
+    if not isinstance(request['name'], str) or not NAME.fullmatch(request['name']):
         p.append(f'name {request["name"]!r}: lower case, digits and -, 2-48 characters')
-    if not isinstance(request['priority'], int) or not 1 <= request['priority'] <= 5:
+    if (not isinstance(request['requester'], str) or not request['requester'].strip()
+            or not request['requester'].isprintable()):
+        p.append('requester: one printable line')
+    if type(request['priority']) is not int or not 1 <= request['priority'] <= 5:
         p.append('priority: 1 (first) to 5')
     if request['kind'] not in KINDS:
         p.append(f'kind: one of {KINDS}')
-    for s in request.setdefault('summaries', ['frames', 'phases', 'fightq', 'nre']):
-        if s not in SUMMARIES:
-            p.append(f'summary {s!r}: one of {SUMMARIES}')
+    summaries = request.setdefault('summaries', ['frames', 'phases', 'fightq', 'nre'])
+    if not isinstance(summaries, list) or any(s not in SUMMARIES for s in summaries):
+        p.append(f'summaries: a list drawn from {SUMMARIES}')
+    title = request.get('emu_title', 'RUBI00005')
+    if not isinstance(title, str) or not TITLE.fullmatch(title):
+        p.append('emu_title: a nine-character app ID (A-Z and digits)')
+    build = request.get('build')
+    if build is not None and (not isinstance(build, dict) or not isinstance(build.get('module', ''), str)
+                              or (build.get('module') and not build['module'].isprintable())):
+        p.append('build.module: the path to a module folder')
+    if p:
+        return [where + x for x in p]
     module = module_dir(request)
     if module is not None:
         for need in ('Media/Modules/il2CppAssemblies.suprx', 'Media/Metadata/global-metadata.dat'):
-            if not (module / need).exists():
+            if not (module / need).is_file():
                 p.append(f'module {rel(module)}: no {need}')
-    if not (DATA / 'Media').exists():
+    if not (DATA / 'Media').is_dir():
         p.append(f'no data build in {rel(DATA)}')
     if p:
         return [where + x for x in p]
@@ -206,15 +224,21 @@ def validate(request, path=None):
         p.append('runs: a list of at least one run')
         return [where + x for x in p]
     for run in request['runs']:
-        r = f'run {run.get("name")!r}: '
-        if not NAME.match(str(run.get('name', ''))):
+        if not isinstance(run, dict):
+            p.append('run: a JSON object')
+            continue
+        name = run.get('name')
+        r = f'run {name!r}: '
+        if not isinstance(name, str) or not NAME.fullmatch(name):
             p.append(r + 'name: lower case, digits and -')
-        if run.get('name') in names:
+        elif name in names:
             p.append(r + 'name used twice')
-        names.add(run.get('name'))
-        scenes = run.get('scenes') or []
-        if not scenes or not all(isinstance(s, str) for s in scenes):
+        else:
+            names.add(name)
+        scenes = run.get('scenes')
+        if not isinstance(scenes, list) or not scenes or not all(isinstance(s, str) and SCENE.fullmatch(s) for s in scenes):
             p.append(r + 'scenes: a list of scene names')
+            scenes = []
         for s in scenes:
             if scenes_known is not None and s not in scenes_known:
                 p.append(r + f'scene {s!r} is not a build scene')
@@ -225,16 +249,26 @@ def validate(request, path=None):
             p.append(r + 'a timing run is under fight load (fight or walk): idle numbers do not count')
         run.setdefault('fight_s', 120)
         run.setdefault('cap_s', 300)
-        if not (20 <= run['fight_s'] <= 600 and run['fight_s'] < run['cap_s'] <= 900):
-            p.append(r + 'fight_s 20-600 and below cap_s, cap_s at most 900')
+        if (type(run['fight_s']) is not int or type(run['cap_s']) is not int
+                or not 20 <= run['fight_s'] <= 600 or not run['fight_s'] < run['cap_s'] <= 900):
+            p.append(r + 'fight_s 20-600 and below cap_s, cap_s at most 900 (whole seconds)')
+            continue
         flags = run.setdefault('flags', [])
-        if not all(isinstance(f, str) for f in flags):
+        if not isinstance(flags, list) or not all(isinstance(f, str) for f in flags):
             p.append(r + 'flags: a list of strings, one word each')
             continue
+        custom = run.get('engaged', {})
+        if not isinstance(custom, dict) or any(not isinstance(v, str) for v in custom.values()):
+            p.append(r + 'engaged: an object mapping flags to regex strings')
+            continue
         for f in flags:
-            if BAD_ARG.search(f) or not f:
+            if BAD_ARG.search(f) or not f.isprintable() or f.startswith('--'):
                 p.append(r + f'argument {f!r}: no spaces, quotes, parentheses, | ; & $ or wildcards (one plain word each)')
+        seen_flags = set()
         for flag, value in pairs(flags):
+            if flag in seen_flags:
+                p.append(r + f'{flag}: repeated flag')
+            seen_flags.add(flag)
             if not flag.startswith('-rub-'):
                 p.append(r + f'{flag!r} is not after a -rub- flag')
                 continue
@@ -244,8 +278,12 @@ def validate(request, path=None):
                 p.append(r + f'{flag} is a probe: not in a timing run (kind "probe")')
             if meta and flag.encode() not in meta:
                 p.append(r + f'{flag} is not in the build\'s RubCompat (global-metadata.dat): another module?')
-            engaged = run.get('engaged', {}).get(flag) or (ENGAGED[flag](value or '') if flag in ENGAGED else None)
-            if request['kind'] == 'timing' and flag not in ENGAGED and not run.get('engaged', {}).get(flag):
+            try:
+                engaged = custom.get(flag) or (ENGAGED[flag](value or '') if flag in ENGAGED else None)
+            except (ValueError, ZeroDivisionError):
+                p.append(r + f'{flag}: invalid value {value!r}')
+                continue
+            if request['kind'] == 'timing' and flag not in ENGAGED and not custom.get(flag):
                 p.append(r + f'{flag}: no known engaged line; give one ("engaged": {{"{flag}": "<regex>"}})')
             if engaged:
                 try:
@@ -253,9 +291,12 @@ def validate(request, path=None):
                 except re.error as e:
                     p.append(r + f'engaged regex for {flag}: {e}')
         ab = run.get('ab')
-        if ab:
-            spec = ab.get('switch', '') if isinstance(ab, dict) else ''
-            ab.setdefault('every', 20) if isinstance(ab, dict) else None
+        if ab is not None:
+            if not isinstance(ab, dict) or not isinstance(ab.get('switch'), str):
+                p.append(r + 'ab: an object with a switch string')
+                continue
+            spec = ab['switch']
+            every = ab.setdefault('every', 20)
             if not multirun:
                 p.append(r + 'ab needs MultiRun (-rub-ab) in the module: build it from wt/infra2 or later')
             for part in spec.split('+'):
@@ -264,19 +305,19 @@ def validate(request, path=None):
                     p.append(r + f'ab switch {part!r}: <change>=<a>/<b>[+...]')
                 elif m.group(1) not in switches():
                     p.append(r + f'ab: {m.group(1)} cannot switch at run time; switchable: {" ".join(switches())}')
-            if not 10 <= ab.get('every', 20) <= 120:
-                p.append(r + 'ab every: 10-120 s')
-            if run['fight_s'] < 4 * ab.get('every', 20):
+            if type(every) is not int or not 10 <= every <= 120:
+                p.append(r + 'ab every: 10-120 s (whole seconds)')
+            elif run['fight_s'] < 4 * every:
                 p.append(r + 'ab: fight_s should hold at least 4 segments (A B B A)')
         if len(scenes) > 1 and not multirun:
             p.append(r + 'several scenes need MultiRun (-rub-scenes) in the module; or one run per scene')
     if request['kind'] == 'timing':
         smoke = request.get('smoke')
-        if not smoke:
+        if not isinstance(smoke, str) or not smoke or not smoke.isprintable():
             p.append('a timing request names its Vita3K smoke log ("smoke": "work/<agent>/....log"), of this module')
         else:
             log = ROOT / smoke
-            if not log.exists():
+            if not log.is_file():
                 p.append(f'smoke log {smoke} does not exist')
             else:
                 built = (module / 'Media' / 'Modules' / 'il2CppAssemblies.suprx') if module else VPK
@@ -296,13 +337,20 @@ def load_queue():
         except (OSError, ValueError) as e:
             out.append((path, None, [f'{path.name}: not JSON: {e}']))
             continue
-        out.append((path, request, validate(request, path)))
+        try:
+            problems = validate(request, path)
+        except OSError as error:
+            problems = [f'{path.name}: {error}']
+        out.append((path, request, problems))
     return out
 
 
 def installed_module():
     state = RESULTS / 'installed.json'
-    return json.loads(state.read_text()).get('module') if state.exists() else None
+    try:
+        return json.loads(state.read_text(encoding='utf-8')).get('module')
+    except (FileNotFoundError, ValueError):
+        return None
 
 
 def order(requests):
@@ -333,8 +381,8 @@ def run_cap(run, multirun):
 
 def end_markers(run, multirun):
     if multirun:
-        return ['RUB_SCENES done', 'RUB_QUIT at']
-    return ['RUB_FRAMES fight' if run['load'] != 'none' else 'RUB_FRAMES run', 'RUB_QUIT at']
+        return ['RUB_SCENES done']
+    return ['RUB_FRAMES fight' if run['load'] != 'none' else 'RUB_FRAMES run']
 
 
 def composed_dir(request):
@@ -352,28 +400,34 @@ class Console:
     def __init__(self, trace):
         self.trace = trace
 
-    def sh(self, cmd, timeout=600, check=False):
+    def sh(self, cmd, timeout=600, check=False, env=None):
         self.trace(f'$ {" ".join(cmd)}')
-        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors='replace', timeout=timeout)
+        r = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=timeout)
         out = (r.stdout or '') + (r.stderr or '')
         if check and r.returncode:
             raise RuntimeError(f'{cmd[2:4]} exit {r.returncode}: {out[-400:]}')
         return r.returncode, out
 
-    def sync(self, build: Path):
-        rc, out = self.sh([*VITA, 'sync', '--build', rel(build)], timeout=3600)
+    def sync(self, build: Path, build_locked=False):
+        env = {**os.environ, 'PYTHONUTF8': '1'}
+        if build_locked:
+            # This subprocess only reads the build, and its parent holds a reader lock until it returns.
+            locks = os.environ.get('RUB_LOCKS', '').split(',')
+            env['RUB_LOCKS'] = ','.join(dict.fromkeys([*filter(None, locks), 'vita-build']))
+        rc, out = self.sh([*VITA, 'sync', '--build', rel(build)], timeout=3600, env=env)
         self.trace(out.strip().splitlines()[-1] if out.strip() else '')
         return rc == 0
 
     def args(self, flags):
-        return self.sh([*VITA, 'args', '--', *flags])[1]
+        return self.sh([*VITA, 'args', '--', *flags], check=True)[1]
 
     def launch(self):
-        return self.sh([*VITA, 'launch'])[1]
+        return self.sh([*VITA, 'launch'], check=True)[1]
 
-    def perf(self):
-        self.sh([*VITA, 'do', 'nosleep on; screen on'], timeout=60)
-        return self.sh([*VITA, 'perf'], timeout=60)[1]
+    def perf(self, timeout=120):
+        self.sh([*VITA, 'do', 'nosleep on; screen on'], timeout=min(60, timeout / 2))
+        return self.sh([*VITA, 'perf'], timeout=min(60, timeout / 2))[1]
 
     def alive(self, perf):
         return 'app: RUBI' in perf
@@ -382,11 +436,11 @@ class Console:
         m = re.search(r'battery: (\d+)%', perf)
         return int(m.group(1)) if m else None
 
-    def tail(self):
-        return self.sh([*VITA, 'log', '--tail', '120'], timeout=120)[1]
+    def tail(self, timeout=120):
+        return self.sh([*VITA, 'log', '--tail', '120'], timeout=timeout)[1]
 
-    def log(self):
-        return self.sh([*VITA, 'log'], timeout=300)[1]
+    def log(self, timeout=300):
+        return self.sh([*VITA, 'log'], timeout=timeout)[1]
 
     def crashes(self, pull):
         return self.sh([*VITA, 'crashes', *(['--pull'] if pull else [])], timeout=600)[1]
@@ -400,29 +454,38 @@ class Emu(Console):
 
     def __init__(self, trace, n, title):
         super().__init__(trace)
+        if n < 0 or not TITLE.fullmatch(title):
+            raise ValueError('invalid Vita3K instance or app ID')
         self.n, self.title = n, title
         self.data = GREEN_DATA.format(n=n)
 
-    def ssh(self, command, stdin=None, timeout=120):
+    def ssh(self, command, stdin=None, timeout=120, check=False):
         self.trace(f'$ ssh green {command}')
-        r = subprocess.run(['ssh', 'green', command], input=stdin, capture_output=True, text=True, errors='replace', timeout=timeout)
-        return r.returncode, (r.stdout or '') + (r.stderr or '')
+        r = subprocess.run(['ssh', 'green', command], input=stdin, capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=timeout)
+        out = (r.stdout or '') + (r.stderr or '')
+        if check and r.returncode:
+            raise RuntimeError(f'Vita3K command exit {r.returncode}: {out[-400:]}')
+        return r.returncode, out
 
-    def module_sha(self):
-        return self.ssh(f'sha256sum {GREEN_APP.format(title=self.title)}/Media/Modules/il2CppAssemblies.suprx')[1].split(' ')[0]
+    def code_hashes(self):
+        media = GREEN_APP.format(title=self.title) + '/Media'
+        _, out = self.ssh(f'sha256sum {media}/Modules/il2CppAssemblies.suprx {media}/Metadata/global-metadata.dat',
+                          check=True)
+        return re.findall(r'^([0-9a-f]{64})\s', out, re.M)
 
     def sync(self, build):
         return True  # deployed by the agent (its deploy.sh); run() checks the module's sha
 
     def args(self, flags):
-        return self.ssh(f'mkdir -p {self.data}/rub && cat > {self.data}/rub/args.txt && cat {self.data}/rub/args.txt', ' '.join(flags))[1]
+        return self.ssh(f'mkdir -p {self.data}/rub && cat > {self.data}/rub/args.txt && cat {self.data}/rub/args.txt', ' '.join(flags), check=True)[1]
 
     def launch(self):
-        self.ssh(f'vita3k -n {self.n} stop >/dev/null 2>&1; rm -f {self.data}/rub/log.txt')
-        return self.ssh(f'VITA3K_IMG=vita3k-headless-rw vita3k -n {self.n} vnc {self.title}', timeout=180)[1]
+        self.ssh(f'vita3k -n {self.n} stop >/dev/null 2>&1; rm -f {self.data}/rub/log.txt', check=True)
+        return self.ssh(f'VITA3K_IMG=vita3k-headless-rw vita3k -n {self.n} vnc {self.title}', timeout=180, check=True)[1]
 
-    def perf(self):
-        return self.ssh('vita3k ps')[1]
+    def perf(self, timeout=120):
+        return self.ssh('vita3k ps', timeout=timeout)[1]
 
     def alive(self, perf):
         return re.search(rf'^vita3k-{self.n}\s', perf, re.M) is not None
@@ -430,11 +493,11 @@ class Emu(Console):
     def battery(self, perf):
         return None
 
-    def tail(self):
-        return self.ssh(f'tail -n 120 {self.data}/rub/log.txt')[1]
+    def tail(self, timeout=120):
+        return self.ssh(f'tail -n 120 {self.data}/rub/log.txt', timeout=timeout)[1]
 
-    def log(self):
-        return self.ssh(f'cat {self.data}/rub/log.txt', timeout=300)[1]
+    def log(self, timeout=300):
+        return self.ssh(f'cat {self.data}/rub/log.txt', timeout=timeout)[1]
 
     def crashes(self, pull):
         return ''
@@ -449,9 +512,12 @@ def post(line):
     if os.environ.get('RUB_NO_LOG'):
         print(f'(no Log line, RUB_NO_LOG) runner: {line}')
         return
-    tmp = RESULTS / '.logline.txt'
-    tmp.write_text(f'- {time.strftime("%H:%M")} runner: {line}', encoding='utf-8')
-    subprocess.run([*UV, 'python', '-I', 'tools/console/logline.py', str(tmp)], cwd=ROOT)
+    tmp = RESULTS / f'.logline-{uuid.uuid4().hex}.txt'
+    try:
+        tmp.write_text(f'- {time.strftime("%H:%M")} runner: {line}', encoding='utf-8')
+        subprocess.run([*UV, 'python', '-I', 'tools/console/logline.py', str(tmp)], cwd=ROOT, timeout=60)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def compose(request, trace):
@@ -460,8 +526,15 @@ def compose(request, trace):
     if module is None:
         return DATA
     dest = composed_dir(request)
-    stamp = {'module_sha': sha256(module / 'Media/Modules/il2CppAssemblies.suprx'), 'data_vpk_mtime': VPK.stat().st_mtime_ns,
-             'data_self_mtime': next(DATA.glob('*.self')).stat().st_mtime_ns}
+    stamp = {
+        'module': str(module.resolve()),
+        'overlay': {p.relative_to(module).as_posix(): sha256(p) for p in (module / 'Media').rglob('*') if p.is_file()},
+        'data': {p.relative_to(DATA).as_posix(): [p.stat().st_size, p.stat().st_mtime_ns]
+                 for p in DATA.rglob('*') if p.is_file()},
+    }
+    symbols = module / 'SymbolFiles' / 'il2CppAssemblies.suprx'
+    if symbols.exists():
+        stamp['symbols'] = sha256(symbols)
     stamp_file = dest / '.composed.json'
     if stamp_file.exists() and json.loads(stamp_file.read_text()) == stamp:
         trace(f'composed build {rel(dest)} up to date')
@@ -477,59 +550,108 @@ def compose(request, trace):
             if target.exists():
                 target.unlink()  # a hard link: never write through it into builds/
             shutil.copy2(src, target)
-    symbols = module / 'SymbolFiles' / 'il2CppAssemblies.suprx'
     if symbols.exists():
         target = dest / 'SymbolFiles' / 'il2CppAssemblies.suprx'
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.unlink(missing_ok=True)
         shutil.copy2(symbols, target)
     stamp_file.write_text(json.dumps(stamp))
     return dest
 
 
+def log_args(text):
+    """ProbeFiles writes the argument header once, before any measurements."""
+    return next((line[6:].split() for line in text.splitlines() if line.startswith('args: ')), [])
+
+
+def log_tag(text):
+    args = log_args(text)
+    if '-rub-tag' in args and args.index('-rub-tag') + 1 < len(args):
+        return args[args.index('-rub-tag') + 1]
+    return None
+
+
+def end_marker(text, markers):
+    return next((marker for marker in markers if re.search(rf'^\d+(?:\.\d+)? {re.escape(marker)}(?: |$)', text, re.M)), None)
+
+
 def wait_for_end(target, run, tag, multirun, folder, trace):
     """Poll until the run's end line is in its log (after its tag), the app is gone, or the cap: (why, seconds)."""
     cap = run_cap(run, multirun)
     markers = end_markers(run, multirun)
-    start = time.time()
+    start = time.monotonic()
+    end = start + cap
     seen, gone, i, next_log, mine = False, 0, 0, start + 60, False
-    while time.time() - start < cap:
-        time.sleep(20)
+    while (remaining := end - time.monotonic()) > 0:
+        time.sleep(min(20, remaining))
+        if (remaining := end - time.monotonic()) <= 0:
+            break
         i += 1
-        perf = target.perf()
-        (folder / f'{run["name"]}.perf.{i}').write_text(perf, encoding='utf-8')
-        if target.alive(perf):
-            seen, gone = True, 0
-        elif seen:
-            gone += 1
+        try:
+            perf = target.perf(timeout=min(120, remaining))
+        except subprocess.TimeoutExpired:
+            trace('perf poll timed out')
+        else:
+            (folder / f'{run["name"]}.perf.{i}').write_text(perf, encoding='utf-8')
+            if target.alive(perf):
+                seen, gone = True, 0
+            elif seen:
+                gone += 1
+        if (remaining := end - time.monotonic()) <= 0:
+            break
+        if time.monotonic() >= next_log or gone >= 3:
+            next_log = time.monotonic() + 30
+            try:
+                # After the tag is seen, use the tail to detect an end. Verify the whole log before accepting it.
+                if mine and gone < 3:
+                    if not end_marker(target.tail(timeout=min(120, remaining)), markers):
+                        continue
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        break
+                text = target.log(timeout=min(120, remaining))
+            except subprocess.TimeoutExpired:
+                trace('log poll timed out')
+                continue
+            mine = log_tag(text) == tag
+            if mine and (hit := end_marker(text, markers)):
+                time.sleep(min(5, max(0, end - time.monotonic())))  # the probe's queued lines
+                return hit.replace(' ', '-'), time.monotonic() - start
             if gone >= 3:
-                return 'app-gone', time.time() - start
-        if time.time() >= next_log:
-            next_log = time.time() + 30
-            # the whole log until it has this run's tag (an old log stays on the target until the probe starts), then tails
-            text = target.tail() if mine else target.log()
-            mine = mine or f'-rub-tag {tag}' in text
-            hit = next((m for m in markers if m in text), None) if mine else None
-            if hit:
-                time.sleep(5)  # the probe's queued lines
-                return hit.replace(' ', '-'), time.time() - start
-    return 'cap', time.time() - start
+                return 'app-gone', time.monotonic() - start
+    return 'cap', time.monotonic() - start
+
+
+def result_folder(request, target):
+    if target.name == 'console':
+        return RESULTS / request['name']
+    return RESULTS / 'vita3k' / str(target.n) / request['name']
 
 
 def session(path, request, target, trace, min_battery):
     """One request: compose, sync, the runs. Returns the run records (logs in work/console-results/<name>/)."""
-    folder = RESULTS / request['name']
+    folder = result_folder(request, target)
     folder.mkdir(parents=True, exist_ok=True)
-    multirun = b'-rub-scenes' in metadata(request)
-    build = composed_dir(request)
     if target.name == 'console':
-        if not target.sync(build):
-            raise RuntimeError('sync failed')
-        (RESULTS / 'installed.json').write_text(json.dumps({'module': (request.get('build') or {}).get('module'), 'at': now()}))
+        # Lock order matches vita.py sync. Keep one data build through composition, fingerprinting and upload.
+        from vita import reading
+
+        with reading(DATA):
+            problems = validate(request, path)
+            if problems:
+                raise RuntimeError('rejected: ' + '; '.join(problems))
+            multirun = b'-rub-scenes' in metadata(request)
+            build = build_info(request)
+            if not target.sync(compose(request, trace), build_locked=True):
+                raise RuntimeError('sync failed')
+            (RESULTS / 'installed.json').write_text(json.dumps({'module': build['module'], 'at': now()}))
     else:
-        want = sha256(module_dir(request) / 'Media/Modules/il2CppAssemblies.suprx') if module_dir(request) else None
-        have = target.module_sha()
-        if want and have != want:
-            raise RuntimeError(f'{target.title} on instance {target.n} has module {have[:12]}, the request\'s is {want[:12]}: deploy it first')
+        multirun = b'-rub-scenes' in metadata(request)
+        build = build_info(request)
+        have = target.code_hashes()
+        want = [build['module_sha256'], build['metadata_sha256']]
+        if have != want:
+            raise RuntimeError(f'{target.title} on instance {target.n} has different code or metadata: deploy the requested build')
     records = []
     for run in request['runs']:
         perf = target.perf()
@@ -537,30 +659,38 @@ def session(path, request, target, trace, min_battery):
         if battery is not None and battery < min_battery:
             post(f'STOPPED before {request["name"]}/{run["name"]}: battery {battery} %, under {min_battery} %. Charge the console.')
             raise RuntimeError(f'battery {battery} %')
-        tag = f'{request["name"][:20]}-{run["name"][:16]}-{time.strftime("%H%M%S")}'
+        tag = f'{request["name"][:20]}-{run["name"][:16]}-{uuid.uuid4().hex[:16]}'
         flags = run_flags(request, run, tag, multirun)
         trace(f'=== {run["name"]} {now()}: {" ".join(flags)}')
         target.args(flags)
-        launched = time.time()
-        trace(target.launch().strip()[-200:])
-        why, secs = wait_for_end(target, run, tag, multirun, folder, trace)
-        trace(f'end: {why} after {secs:.0f} s')
-        log = target.log()
-        (folder / f'{run["name"]}.log').write_text(log, encoding='utf-8')
-        crash = ''
-        if why == 'app-gone':
-            crash = target.crashes(pull=True)
-            (folder / f'{run["name"]}.crash').write_text(crash, encoding='utf-8')
-        target.quit()
-        records.append({'name': run['name'], 'flags': flags, 'tag': tag, 'end': why, 'console_s': round(time.time() - launched),
-                        'tagged': f'-rub-tag {tag}' in log})
-    return records
+        launched = time.monotonic()
+        try:
+            trace(target.launch().strip()[-200:])
+            why, secs = wait_for_end(target, run, tag, multirun, folder, trace)
+            trace(f'end: {why} after {secs:.0f} s')
+            log = target.log()
+            (folder / f'{run["name"]}.log').write_text(log, encoding='utf-8')
+            if why == 'app-gone':
+                crash = target.crashes(pull=True)
+                (folder / f'{run["name"]}.crash').write_text(crash, encoding='utf-8')
+        finally:
+            try:
+                target.quit()
+            finally:
+                target.args([])
+        records.append({'name': run['name'], 'flags': flags, 'tag': tag, 'end': why,
+                        'console_s': round(time.monotonic() - launched), 'tagged': log_tag(log) == tag})
+    return records, build
 
 
 # ---- reading the logs ----
 FRAMES = re.compile(r'RUB_FRAMES (fight|run|scene \S+ i=\d+|ab scene=\S+ seg=\d+ set=[AB].*?engaged=[01]|ab-total scene=\S+ set=[AB].*?segs=\d+) \(([^)]*)\) (frames=.*)')
 FIELD = re.compile(r'(\w+%?)=([\d.]+)')
-AP = re.compile(r'RUB_AUTOPLAY t=[\d.]+ phase=Fight .*? target=(\S+) hp=([\d.]+) start=([\d.]+) dist=([\d.]+)')
+AP = re.compile(r'RUB_AUTOPLAY t=[\d.]+ phase=Fight .*? target=\S+ hp=([\d.]+) start=([\d.]+) dist=([\d.]+)')
+AUTOPLAY_SCENE = re.compile(r' scene=(\S+)$')
+LOG_ERROR = re.compile(r'^\d+(?:\.\d+)? (?:(?:Error|Exception|Assert): |RUB_(?:INSTALL_FAIL|AB refused|UNHANDLED|EXCEPTION ))', re.M)
+# The shipped Steamworks stub produces these on every boot (including valid console logs).
+STEAM_INIT_ERRORS = ('Packsize Test returned false', 'DllCheck Test returned false', 'SteamAPI_Init() failed')
 SHORT = {'PostLateUpdate.FinishFrameRendering': 'render', 'Update.ScriptRunBehaviourUpdate': 'Update',
          'FixedUpdate.Physics2DFixedUpdate': 'phys2D', 'PreLateUpdate.DirectorUpdateAnimationBegin': 'DirBegin',
          'PreLateUpdate.DirectorUpdateAnimationEnd': 'DirEnd', 'PreLateUpdate.ScriptRunBehaviourLateUpdate': 'Late',
@@ -588,22 +718,33 @@ def chunks(lines):
     return [(m.group(1) if m else '?', lines)]
 
 
-def fight_quality(lines):
-    """perf4's fightq: the bot's 5 s fight lines: the target in reach, its HP falling."""
+def game_errors(lines):
+    return [line for line in lines if LOG_ERROR.match(line) and not any(
+        f'Error: [Steamworks.NET] {message}' in line for message in STEAM_INIT_ERRORS
+    ) and "RUB_EXCEPTION watching UniTask's unobserved exceptions" not in line]
+
+
+def fight_quality(lines, scene=None):
+    """The bot's fight beats, using each target's own starting HP."""
     dists, hps, floors = [], [], 0
+    fell = False
     for line in lines:
         m = AP.search(line)
-        if m:
-            dists.append(float(m.group(4)))
-            hps.append(float(m.group(2)))
-        if 'bossfloor' in line:
-            f = re.search(r'bossfloor=(\d+)', line)
-            floors = max(floors, int(f.group(1))) if f else floors
+        where = AUTOPLAY_SCENE.search(line)
+        if not m or (scene not in (None, '?') and where and where.group(1) != scene):
+            continue
+        hp, start, dist = map(float, m.groups())
+        dists.append(dist)
+        hps.append(hp)
+        fell |= hp < start
+        floor = re.search(r'\bbossfloor[:=](\d+)', line)
+        floors += int(floor.group(1)) if floor else 0
     if not dists:
         return {'beats': 0}
     near = sum(1 for d in dists if d < 10)
-    return {'beats': len(dists), 'near_pct': round(100 * near / len(dists)), 'median_dist': round(statistics.median(dists), 1),
-            'hp_start': hps[0], 'hp_min': min(hps), 'hp_end': hps[-1], 'bossfloor': floors}
+    return {'beats': len(dists), 'near_pct': round(100 * near / len(dists)), 'near_beats': near,
+            'median_dist': round(statistics.median(dists), 1), 'hp_start': hps[0], 'hp_min': min(hps),
+            'hp_end': hps[-1], 'bossfloor': floors, 'hp_fell': fell or floors > 0}
 
 
 def phases(lines, top=9):
@@ -624,7 +765,7 @@ def phases(lines, top=9):
     return {'beats': n, 'total': round(sums.get('total', 0) / n, 1), 'top': [[SHORT.get(k, k), round(v, 1)] for v, k in avg]}
 
 
-def judge_scene(scene, lines, run, kind):
+def judge_scene(scene, lines, run, index=None):
     """One scene's numbers and checks."""
     out = {'scene': scene, 'problems': []}
     for line in lines:
@@ -632,17 +773,18 @@ def judge_scene(scene, lines, run, kind):
         if not m:
             continue
         what = m.group(1)
-        if what.startswith('scene ') or (what == 'fight' and 'frames' not in out) or (what == 'run' and run['load'] == 'none'):
+        expected = f'scene {scene} i={index}' if index is not None else ('run' if run['load'] == 'none' else 'fight')
+        if what == expected:
             out['frames'] = {**fields(m.group(3)), 'why': m.group(2)}
-        elif what.startswith('ab-total'):
+        elif what.startswith(f'ab-total scene={scene} '):
             s = re.search(r'set=([AB])(.*?) segs=(\d+)', what)
             out.setdefault('ab', {})[s.group(1)] = {'values': s.group(2).strip(), 'segs': int(s.group(3)), **fields(m.group(3))}
-        elif what.startswith('ab scene='):
+        elif what.startswith(f'ab scene={scene} '):
             out.setdefault('ab_segments', []).append({'seg': int(re.search(r'seg=(\d+)', what).group(1)),
                                                       'set': re.search(r'set=([AB])', what).group(1),
                                                       'engaged': what.endswith('engaged=1'), **fields(m.group(3))})
     out['nre'] = sum(1 for l in lines if 'RUB_NRE' in l)
-    out['fightq'] = fight_quality(lines)
+    out['fightq'] = fight_quality(lines, scene)
     out['phases'] = phases(lines)
     mem = [l.split('RUB_SCENES mem ', 1)[1] for l in lines if 'RUB_SCENES mem ' in l]
     if mem:
@@ -650,17 +792,27 @@ def judge_scene(scene, lines, run, kind):
     f = out.get('frames')
     if not f:
         out['problems'].append('no RUB_FRAMES line for the scene (cut off?)')
-    elif run['load'] != 'none' and f.get('s', 0) < 0.5 * run['fight_s']:
-        out['problems'].append(f'only {f.get("s", 0):.0f} s of fight frames (wanted {run["fight_s"]})')
+    elif not f.get('frames') or not f.get('s'):
+        out['problems'].append('the frame summary has no measured frames')
+    elif f['why'].startswith('cap-'):
+        out['problems'].append(f'scene reached its time cap ({f["why"]})')
+    elif run['load'] != 'none' and f['s'] < 0.5 * run['fight_s']:
+        out['problems'].append(f'only {f["s"]:.0f} s of fight frames (wanted {run["fight_s"]})')
+    if index is None and not any(re.search(rf'RUB_DIAG scene loaded {re.escape(scene)} \(', line) for line in lines):
+        out['problems'].append('no confirmation that the requested scene loaded')
     q = out['fightq']
     if run['load'] == 'fight':
         if not q.get('beats'):
             out['problems'].append('no RUB_AUTOPLAY fight lines')
         else:
-            if q['near_pct'] < 80:
+            if 5 * q['near_beats'] < 4 * q['beats']:
                 out['problems'].append(f'the target in reach (<10) only {q["near_pct"]} % of the fight (median {q["median_dist"]})')
-            if not (q['hp_min'] < q['hp_start'] or q['bossfloor']):
+            if not q['hp_fell']:
                 out['problems'].append(f'the target\'s HP never fell ({q["hp_start"]:.0f})')
+    if run['load'] == 'walk' and not any('RUB_AUTOPLAY t=' in line and ' phase=Walk ' in line
+                                         and (not (where := AUTOPLAY_SCENE.search(line)) or where.group(1) == scene)
+                                         for line in lines):
+        out['problems'].append('no RUB_AUTOPLAY walk lines in the scene')
     if out['nre']:
         out['problems'].append(f'{out["nre"]} RUB_NRE lines')
     if run.get('ab'):
@@ -673,33 +825,41 @@ def judge_scene(scene, lines, run, kind):
     return out
 
 
-def judge_run(run, record, log_text, kind):
+def judge_run(run, record, log_text, _kind):
     lines = log_text.splitlines()
     rec = dict(record)
     rec['problems'] = []
-    multi = any('RUB_SCENES load ' in l for l in lines)
+    multi = '-rub-scenes' in record['flags']
     parts = chunks(lines)
-    rec['scenes'] = [judge_scene(name, part, run, kind) for name, part in parts]
+    rec['scenes'] = [judge_scene(name, part, run, i if multi else None) for i, (name, part) in enumerate(parts, 1)]
     got = [s['scene'] for s in rec['scenes']]
-    if got != run['scenes'][:len(got)] or len(got) < len(run['scenes']):
+    if got != run['scenes']:
         rec['problems'].append(f'scenes run {got}, asked {run["scenes"]}')
-    if record.get('tagged') is False:
-        rec['problems'].append('the pulled log is not this run\'s (no -rub-tag): an old log?')
+    if record.get('tagged') is False or (record.get('tag') and log_tag(log_text) != record['tag']):
+        rec['problems'].append('the pulled log has a different or missing run tag')
+    elif record.get('end') == 'from-log' and log_args(log_text):
+        actual = log_args(log_text)
+        expected = list(record['flags'])
+        if '-rub-tag' in actual and log_tag(log_text) is not None:
+            actual[actual.index('-rub-tag') + 1] = expected[expected.index('-rub-tag') + 1]
+        if actual != expected:
+            rec['problems'].append('the log header has different flags from the request')
     if record.get('end') in ('cap', 'app-gone'):
         rec['problems'].append(f'ended by {record["end"]}')
-    for l in lines:
-        for word in ('RUB_INSTALL_FAIL', 'RUB_AB refused', 'RUB_UNHANDLED'):
-            if word in l:
-                rec['problems'].append(l.split(' ', 1)[-1][:160])
+    rec['problems'].extend(line.split(' ', 1)[-1][:160] for line in game_errors(lines))
+    if any('RUB_NRE' in line for line in lines) and not any(scene['nre'] for scene in rec['scenes']):
+        rec['problems'].append('RUB_NRE before the first scene')
+    if any('RUB_SCENES load-timeout ' in line for line in lines):
+        rec['problems'].append('a requested scene did not finish loading')
     engaged = {}
     for flag, value in pairs(record['flags']):
         regex = run.get('engaged', {}).get(flag) or (ENGAGED[flag](value or '') if flag in ENGAGED else None)
         if regex:
-            engaged[flag] = any(re.search(regex, l) for l in lines)
+            engaged[flag] = any(re.search(regex, l) for l in lines if not l.startswith('args: '))
             if not engaged[flag]:
                 rec['problems'].append(f'{flag} {value or ""}: no engaged line /{regex}/')
     rec['engaged'] = engaged
-    if multi and not any('RUB_SCENES done' in l for l in lines):
+    if multi and not end_marker(log_text, ['RUB_SCENES done']):
         rec['problems'].append('no RUB_SCENES done')
     fight_s = sum(s.get('frames', {}).get('s', 0) for s in rec['scenes'])
     rec['fight_s'] = round(fight_s, 1)
@@ -710,19 +870,21 @@ def judge_run(run, record, log_text, kind):
 
 
 def tool_lines(cmd):
-    r = subprocess.run([*UV, 'python', '-I', *cmd], cwd=ROOT, capture_output=True, text=True, errors='replace')
+    r = subprocess.run([*UV, 'python', '-I', *cmd], cwd=ROOT, capture_output=True, text=True, errors='replace', timeout=60)
     return (r.stdout + r.stderr).strip()
 
 
 def build_info(request):
-    module = module_dir(request)
+    media = (module_dir(request) or DATA) / 'Media'
     return {'data': rel(DATA), 'data_vpk_sha256': sha256(VPK) if VPK.exists() else None,
             'module': (request.get('build') or {}).get('module'),
-            'module_sha256': sha256(module / 'Media/Modules/il2CppAssemblies.suprx') if module else None}
+            'module_sha256': sha256(media / 'Modules/il2CppAssemblies.suprx'),
+            'metadata_sha256': sha256(media / 'Metadata/global-metadata.dat')}
 
 
-def report(request, records, folder, target_name, started=None, build=None):
+def report(request, records, folder, target_name, started=None, build=None, output=None):
     """work/console-results/<name>.md and .json; build: build_info() as the session started."""
+    output = output or folder.parent
     runs = {r['name']: r for r in request['runs']}
     judged = []
     for record in records:
@@ -732,11 +894,11 @@ def report(request, records, folder, target_name, started=None, build=None):
     build = build or build_info(request)
     result = {'request': request['name'], 'requester': request['requester'], 'kind': request['kind'], 'target': target_name,
               'build': build, 'started': started, 'ended': time.strftime('%Y-%m-%d %H:%M'), 'runs': judged,
-              'valid': all(r['valid'] for r in judged)}
-    (RESULTS / f'{request["name"]}.json').write_text(json.dumps(result, indent=1), encoding='utf-8')
+              'valid': len(judged) == len(runs) and all(r['valid'] for r in judged)}
+    (output / f'{request["name"]}.json').write_text(json.dumps(result, indent=1), encoding='utf-8')
     md = [f'# {request["name"]} ({request["requester"]}, {request["kind"]}, {target_name})', '',
-          f'Build: {build["data"]} (VPK {str(build["data_vpk_sha256"])[:12]})' +
-          (f' + module {build["module"]} ({build["module_sha256"][:12]})' if build['module'] else ''),
+          f'Build: {build["data"]} (VPK {(build["data_vpk_sha256"] or "unverified")[:12]})' +
+          (f' + module {build["module"]} ({(build["module_sha256"] or "unverified")[:12]})' if build['module'] else ''),
           f'Ended {result["ended"]}. Valid: {"yes" if result["valid"] else "NO"}.', '']
     if request.get('note'):
         md += [request['note'], '']
@@ -759,7 +921,7 @@ def report(request, records, folder, target_name, started=None, build=None):
                               f'{a.get("p50", "")} | {a.get("p95", "")} | {a.get("p99", "")} | {a.get("worst", "")} |')
                 segs = s.get('ab_segments', [])
                 if segs:
-                    md.append(f'| | | per segment | ' + ' '.join(f'{g["seg"]}{g["set"]}:{g.get("ms", "-")}{"" if g["engaged"] else "(not engaged)"}' for g in segs) + ' | | | | | | | |')
+                    md.append('| | | per segment | ' + ' '.join(f'{g["seg"]}{g["set"]}:{g.get("ms", "-")}{"" if g["engaged"] else "(not engaged)"}' for g in segs) + ' | | | | | | | |')
     wanted = request.get('summaries', [])
     if 'phases' in wanted:
         md += ['', 'RUB_PHASES over the fight beats (ms a frame):', '']
@@ -792,7 +954,7 @@ def report(request, records, folder, target_name, started=None, build=None):
         md += ['', 'Problems: ' + ('; '.join(problems) if problems else 'none')]
         if extra:
             md += ['', '```', *[e for e in extra if e], '```']
-    (RESULTS / f'{request["name"]}.md').write_text('\n'.join(md) + '\n', encoding='utf-8')
+    (output / f'{request["name"]}.md').write_text('\n'.join(md) + '\n', encoding='utf-8')
     return result
 
 
@@ -811,20 +973,26 @@ def headline(result):
 def smoke_problems(log: Path):
     """The fight checks on a Vita3K log (no timing): no NRE, the bot fought, the target in reach, its HP fell."""
     lines = log.read_text(encoding='utf-8', errors='replace').splitlines()
-    problems = []
+    problems = [line.split(' ', 1)[-1][:160] for line in game_errors(lines)]
+    if any('RUB_SCENES load-timeout ' in line for line in lines):
+        problems.append('a requested scene did not finish loading')
     for name, part in chunks(lines):
-        q = fight_quality(part)
+        q = fight_quality(part, name)
         nre = sum(1 for l in part if 'RUB_NRE' in l)
         if nre:
             problems.append(f'{name}: {nre} RUB_NRE')
         if not q.get('beats'):
-            if not any('pattern=walk' in l for l in lines):
-                problems.append(f'{name}: no fight lines')
+            if not any('RUB_AUTOPLAY t=' in line and ' phase=Walk ' in line
+                       and (not (where := AUTOPLAY_SCENE.search(line)) or where.group(1) == name or name == '?')
+                       for line in part):
+                problems.append(f'{name}: no fight or walk lines')
             continue
-        if q['near_pct'] < 80:
+        if 5 * q['near_beats'] < 4 * q['beats']:
             problems.append(f'{name}: target in reach {q["near_pct"]} %')
-        if not (q['hp_min'] < q['hp_start'] or q['bossfloor']):
+        if not q['hp_fell']:
             problems.append(f'{name}: HP never fell')
+    if any('RUB_NRE' in line for line in lines) and not any('RUB_NRE' in problem for problem in problems):
+        problems.append('RUB_NRE before the first scene')
     return problems
 
 
@@ -839,7 +1007,10 @@ def cmd_check(args):
             print(f'{path.name}: not JSON: {e}')
             bad += 1
             continue
-        problems = validate(request, path)
+        try:
+            problems = validate(request, path)
+        except OSError as error:
+            problems = [str(error)]
         print(f'{path.name}: ' + ('ok' if not problems else 'REJECTED\n  ' + '\n  '.join(problems)))
         bad += bool(problems)
     return 1 if bad else 0
@@ -849,21 +1020,20 @@ def plan_lines(request, target):
     out = []
     multirun = b'-rub-scenes' in metadata(request)
     build = composed_dir(request)
-    if module_dir(request):
-        out.append(f'{" ".join(LOCK)} run vita-build "runner: compose {request["name"]}" --wait 3600 -- '
-                   f'{" ".join(UV)} tools/console/runner.py _compose {request["name"]}   # -> {rel(build)}')
     total = 0
     if target == 'console':
         minutes = sum(run_cap(r, multirun) for r in request['runs']) // 60
-        out.append(f'{" ".join(LOCK)} run vita-device "runner: {request["name"]} ({request["requester"]}, {len(request["runs"])} runs, '
-                   f'at most {minutes} min)" '
-                   f'--wait 7200 -- {" ".join(UV)} tools/console/runner.py _session {request["name"]}')
-        out.append(f'  {" ".join(VITA)} sync --build {rel(build)}')
+        holder = f'runner: {request["name"]} ({len(request["runs"])} runs, at most {minutes} min)'
+        out.append(shlex.join([*LOCK, 'run', 'vita-device', holder, '--wait', '7200', '--',
+                               *UV, 'tools/console/runner.py', '_session', request['name']]))
+        if module_dir(request):
+            out.append(f'  compose {rel(build)} under the same vita-build reader lock as sync')
+        out.append(f'  {shlex.join([*VITA, "sync", "--build", rel(build)])}')
     for run in request['runs']:
-        flags = run_flags(request, run, f'{request["name"][:20]}-{run["name"][:16]}-HHMMSS', multirun)
+        flags = run_flags(request, run, f'{request["name"][:20]}-{run["name"][:16]}-RANDOM-ID', multirun)
         cap = run_cap(run, multirun)
         total += cap
-        out += [f'  {" ".join(VITA)} args -- {" ".join(flags)}', f'  {" ".join(VITA)} launch',
+        out += [f'  {shlex.join([*VITA, "args", "--", *flags])}', f'  {" ".join(VITA)} launch',
                 f'  every 20 s: vita.py do "nosleep on; screen on"; vita.py perf (battery, app);'
                 f' every 30 s from 60 s: vita.py log --tail 120 until {" or ".join(end_markers(run, multirun))} (cap {cap} s)',
                 f'  {" ".join(VITA)} log > work/console-results/{request["name"]}/{run["name"]}.log; vita.py quit']
@@ -871,7 +1041,7 @@ def plan_lines(request, target):
     return out
 
 
-def cmd_plan(args):
+def cmd_plan(_args):
     queue = load_queue()
     good = [(p, r, e) for p, r, e in queue if not e]
     for p, r, e in queue:
@@ -884,7 +1054,9 @@ def cmd_plan(args):
               f', MultiRun {"yes" if b"-rub-scenes" in metadata(r) else "no"}')
         print('\n'.join(plan_lines(r, 'console')))
     if any(module_dir(r) for _, r, _ in good):
-        print(f'\nthen: {" ".join(VITA)} sync   # builds/ back for the user')
+        command = [*LOCK, 'run', 'vita-device', 'runner: sync builds/ back', '--wait', '7200', '--',
+                   *UV, 'tools/console/runner.py', '_sync_back']
+        print(f'\nthen: {shlex.join(command)}')
     return 0
 
 
@@ -897,53 +1069,54 @@ def user_holds():
     sys.path.insert(0, str(ROOT / 'tools' / 'downgrade'))
     import lock
     text = (lock.holder_of('vita-device') or '').strip()
-    return text if re.match(r'user', text, re.I) or 'USER' in text else None
+    return text if lock.user_holder(text) else None
 
 
 def cmd_run(args):
-    RESULTS.mkdir(parents=True, exist_ok=True)
     if args.emu is None and in_worktree() and not os.environ.get('RUB_WORKTREE_CONSOLE'):
         die('the console runs from the main checkout only (docs/worktrees.md); --emu N works anywhere')
-    queue = [(p, r) for p, r, e in load_queue() if not e and (not args.only or r['name'] == args.only)]
-    for p, r, e in load_queue():
-        if e:
-            print(f'rejected {p.name}: ' + '; '.join(e))
-    queue = [(p, r) for p, r, _ in order([(p, r, []) for p, r in queue])][: args.max]
+    if args.emu is not None and args.emu < 0:
+        die('--emu must be non-negative')
+    queue = []
+    for path, request, errors in load_queue():
+        if errors:
+            print(f'rejected {path.name}: ' + '; '.join(errors))
+        elif not args.only or request['name'] == args.only:
+            queue.append((path, request, errors))
+    queue = order(queue)[:args.max]
     if not queue:
         print('nothing to run')
         return 0
     synced_module = False
-    for path, request in queue:
+    failed = False
+    for path, request, _ in queue:
         if args.emu is None:
             holder = user_holds()
             if holder:
-                print(f'the user holds the console ("{holder}"): waiting for them, never taking it')
-            if module_dir(request):
-                rc = subprocess.run([*LOCK, 'run', 'vita-build', f'runner: compose {request["name"]}', '--wait', '3600', '--',
-                                     *UV, 'tools/console/runner.py', '_compose', request['name']], cwd=ROOT).returncode
-                if rc:
-                    print(f'compose failed ({rc}); skipping {request["name"]}')
-                    continue
+                print(f'the user holds the console ("{holder}"): waiting for them')
             minutes = sum(run_cap(r, b'-rub-scenes' in metadata(request)) for r in request['runs']) // 60
-            rc = subprocess.run([*LOCK, 'run', 'vita-device', f'runner: {request["name"]} ({request["requester"]}, '
-                                 f'{len(request["runs"])} runs, at most {minutes} min)', '--wait', '7200', '--',
+            rc = subprocess.run([*LOCK, 'run', 'vita-device', f'runner: {request["name"]} '
+                                 f'({len(request["runs"])} runs, at most {minutes} min)', '--wait', '7200', '--',
                                  *UV, 'tools/console/runner.py', '_session', request['name'], '--min-battery', str(args.min_battery)],
                                 cwd=ROOT).returncode
-            synced_module |= bool(module_dir(request))
-            if rc:
-                print(f'session {request["name"]} exit {rc}')
-                if rc == 3:  # battery
-                    break
+            synced_module |= bool(module_dir(request)) and installed_module() is not None
         else:
-            rc = run_session(path, request, Emu(tracer(request), args.emu, request.get('emu_title', 'RUBI00005')), args.min_battery)
+            target = Emu(tracer(request, args.emu), args.emu, request.get('emu_title', 'RUBI00005'))
+            rc = run_session(path, request, target, args.min_battery)
+        if rc:
+            failed = True
+            print(f'session {request["name"]} exit {rc}')
+            if rc == 3:  # battery
+                break
     if synced_module and args.emu is None and not args.no_sync_back:
-        subprocess.run([*LOCK, 'run', 'vita-device', 'runner: sync builds/ back', '--wait', '7200', '--', *VITA, 'sync'], cwd=ROOT)
-        (RESULTS / 'installed.json').write_text(json.dumps({'module': None, 'at': now()}))
-    return 0
+        back = subprocess.run([*LOCK, 'run', 'vita-device', 'runner: sync builds/ back', '--wait', '7200', '--',
+                               *UV, 'tools/console/runner.py', '_sync_back'], cwd=ROOT)
+        failed |= back.returncode != 0
+    return int(failed)
 
 
-def tracer(request):
-    folder = RESULTS / request['name']
+def tracer(request, instance=None):
+    folder = RESULTS / request['name'] if instance is None else RESULTS / 'vita3k' / str(instance) / request['name']
     folder.mkdir(parents=True, exist_ok=True)
     trace_file = folder / 'runner.trace'
 
@@ -955,74 +1128,108 @@ def tracer(request):
     return trace
 
 
-def find(name):
-    for path in sorted(QUEUE.glob('*.json')):
-        request = json.loads(path.read_text(encoding='utf-8'))
-        if request.get('name') == name:
-            validate(request, path)  # the defaults
-            return path, request
+def find(name, pending=False):
+    found = [(path, request, errors) for path, request, errors in load_queue()
+             if isinstance(request, dict) and request.get('name') == name]
+    if len(found) > 1:
+        die(f'multiple queued requests named {name!r}')
+    if found:
+        path, request, errors = found[0]
+        if errors:
+            die('; '.join(errors))
+        return path, request
     for path in sorted((QUEUE / 'done').glob('*.json')):
-        request = json.loads(path.read_text(encoding='utf-8'))
-        if request.get('name') == name:
-            validate(request, path)
+        try:
+            request = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(request, dict) and request.get('name') == name:
+            if pending:
+                return None, None  # a previous runner finished while we were waiting for the device
+            validate(request, path)  # fill defaults for historical reports
             return path, request
     die(f'no request {name!r} in {rel(QUEUE)} or its done/')
 
 
 def run_session(path, request, target, min_battery):
-    trace = tracer(request)
+    trace = target.trace
     problems = validate(request, path)
     if problems:
         trace('rejected: ' + '; '.join(problems))
         return 2
     started = time.strftime('%Y-%m-%d %H:%M')
-    build = build_info(request)
     try:
-        records = session(path, request, target, trace, min_battery)
-    except RuntimeError as e:
+        records, build = session(path, request, target, trace, min_battery)
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
         trace(f'stopped: {e}')
         post(f'{request["name"]} ({request["requester"]}) STOPPED on {target.name}: {e}')
         return 3 if 'battery' in str(e) else 1
-    result = report(request, records, RESULTS / request['name'], target.name, started, build)
+    folder = result_folder(request, target)
+    result = report(request, records, folder, target.name, started, build)
     done = QUEUE / 'done'
     done.mkdir(exist_ok=True)
     if target.name == 'console' and path.parent == QUEUE:
         path.replace(done / path.name)
     valid = sum(r['valid'] for r in result['runs'])
     post(f'{request["name"]} ({request["requester"]}) on the {target.name}: {valid}/{len(result["runs"])} runs valid; '
-         f'{headline(result)}; {rel(RESULTS)}/{request["name"]}.md')
-    trace(f'done: {rel(RESULTS)}/{request["name"]}.md')
+         f'{headline(result)}; {rel(folder.parent)}/{request["name"]}.md')
+    trace(f'done: {rel(folder.parent)}/{request["name"]}.md')
     return 0
 
 
+def require_runner_lock(name):
+    sys.path.insert(0, str(ROOT / 'tools' / 'downgrade'))
+    import lock
+
+    if name not in lock.held_here() or not lock.ours(name):
+        die(f'this command needs lock.py run {name}')
+
+
 def cmd_session(args):
-    path, request = find(args.name)
+    require_runner_lock('vita-device')
+    path, request = find(args.name, pending=True)
+    if request is None:
+        print(f'{args.name} was already completed')
+        return 0
     return run_session(path, request, Console(tracer(request)), args.min_battery)
 
 
+def cmd_sync_back(_args):
+    require_runner_lock('vita-device')
+    if not Console(print).sync(DATA):
+        return 1
+    (RESULTS / 'installed.json').write_text(json.dumps({'module': None, 'at': now()}))
+    return 0
+
+
 def cmd_compose(args):
-    path, request = find(args.name)
+    require_runner_lock('vita-build')
+    _, request = find(args.name)
     compose(request, tracer(request))
     return 0
 
 
 def cmd_report(args):
-    path, request = find(args.name)
+    _, request = find(args.name)
+    output = RESULTS / 'reports'
+    output.mkdir(parents=True, exist_ok=True)
     folder = Path(args.logs) if args.logs else RESULTS / request['name']
+    previous_file = RESULTS / f'{request["name"]}.json'
+    previous = json.loads(previous_file.read_text(encoding='utf-8')) if not args.logs and previous_file.is_file() else {}
+    saved_runs = {r['name']: r for r in previous.get('runs', [])}
     records = []
     for run in request['runs']:
+        if run['name'] in saved_runs:
+            records.append(saved_runs[run['name']])
+            continue
         log = folder / f'{run["name"]}.log'
-        text = log.read_text(encoding='utf-8', errors='replace') if log.exists() else ''
-        # the request's flags (RUB_DIAG started lists only the -rub- words, not their values)
-        flags = run_flags(request, run, '?', b'-rub-scenes' in metadata(request))
+        header = log_args(log.read_text(encoding='utf-8', errors='replace')) if log.is_file() else []
+        flags = run_flags(request, run, '?', '-rub-scenes' in header)
         records.append({'name': run['name'], 'flags': flags, 'end': 'from-log', 'tagged': None})
-    if folder != RESULTS / request['name']:
-        (RESULTS / request['name']).mkdir(parents=True, exist_ok=True)
-        for run in request['runs']:
-            if (folder / f'{run["name"]}.log').exists():
-                shutil.copy2(folder / f'{run["name"]}.log', RESULTS / request['name'] / f'{run["name"]}.log')
-    result = report(request, records, RESULTS / request['name'], args.target)
-    print(f'{rel(RESULTS)}/{request["name"]}.md: valid {result["valid"]}; {headline(result)}')
+    build = previous.get('build') or {'data': rel(DATA), 'data_vpk_sha256': None,
+                                      'module': (request.get('build') or {}).get('module'), 'module_sha256': None}
+    result = report(request, records, folder, args.target, build=build, output=output)
+    print(f'{rel(output)}/{request["name"]}.md: valid {result["valid"]}; {headline(result)}')
     return 0
 
 
@@ -1050,6 +1257,7 @@ def main():
     p = sub.add_parser('_session')
     p.add_argument('name')
     p.add_argument('--min-battery', type=int, default=30)
+    sub.add_parser('_sync_back')
     p = sub.add_parser('_compose')
     p.add_argument('name')
     p = sub.add_parser('report')
@@ -1062,7 +1270,7 @@ def main():
     QUEUE.mkdir(parents=True, exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
     return {'check': cmd_check, 'plan': cmd_plan, 'run': cmd_run, '_session': cmd_session, '_compose': cmd_compose,
-            'report': cmd_report, 'smoke': cmd_smoke}[args.command](args)
+            '_sync_back': cmd_sync_back, 'report': cmd_report, 'smoke': cmd_smoke}[args.command](args)
 
 
 if __name__ == '__main__':

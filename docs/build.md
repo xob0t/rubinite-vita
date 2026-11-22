@@ -215,12 +215,14 @@ uv run tools/console/snapshot_build.py --commit <sha> --out C:\rubinite-vita-bui
 uv run tools/console/snapshot_build.py --compare <build folder> <build folder>   # file lists and hashes
 ```
 
-The script resolves the commit once, at the start.
+The script resolves the commit before waiting for the build lock and passes that exact hash to the build.
 It checks the commit out into `C:\rubinite-vita-build\snap` (`git worktree add --detach`, later `git checkout --detach`), a path of 26 characters, with junctions to the main checkout's `work/`, `builds/`, `artifacts/` and `tools/external` as [worktrees](worktrees.md) have.
 The name holds `rubinite-vita`, so `work/bin/throttle.ps1` takes the build's processes too.
 The script marks the tree as a build snapshot (`tools/downgrade/stages.py`), and `pipeline.py` runs there only while the marker, `RUB_BUILD_SNAPSHOT`, the tree's commit and its clean state all agree.
 In any other linked worktree, `pipeline.py` still stops.
 The script holds `vita-build` for the whole run, taking it itself if needed, and posts a line in the HANDOFF Log when it starts and when it ends or fails.
+A snapshot data build runs `code`, `link` and `project` before `build` in the same invocation.
+If the shared export is stale for the selected commit, put `rip` first in `--stages rip,code,link,project,build,package`.
 Each stage writes its output to `work/snapshot/<time>-<commit>/<stage>.out`, and the stage times go to `times.json` there.
 
 Every builder build writes two files into its build folder:
@@ -232,10 +234,14 @@ It refuses in two cases:
 - A file that differs between the data's commit and the new one feeds the data. `stages.FILE_STAGES` says which stage each file feeds. In `pipeline.py` and `common.py` the script compares each top-level definition separately, against `stages.MIXED_CODE_SIDE`.
 - `make.py --code-only` finds new or missing assemblies, other serialized types or startup methods (the `quickcode` check), or other project or build switches.
 
-A folder built before the records has no `build-record.json`: pass the data's commit with `--data-commit`.
+For a folder built before build records, pass its data commit with `--data-commit`.
+An existing build record takes precedence.
+New snapshot data builds also record a fingerprint of the translated project's linker inputs.
+A code-only build over that data requires those inputs to match.
+The source check in `--check-only` runs without building, so the serialized layout and switches are checked during the actual code-only build.
 `--assume-code <path>` counts one file as code after you've read its diff; the line in the Log and the record say so.
 `--out` builds into another folder.
-For `--code-only`, a folder that doesn't exist yet starts as a copy of `--base` (`builds/` by default): hard links, except for real copies of the files a code-only build writes, so the base build doesn't change.
+For `--code-only`, a new output folder starts as an independent copy of `--base` (`builds/` by default).
 
 ### Build switches
 

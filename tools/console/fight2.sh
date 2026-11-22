@@ -7,17 +7,22 @@
 # work/scratch/sym-normal/il2CppAssemblies.suprx). Console owner only (docs/worktrees.md).
 cd "$(dirname "$0")/../.."  # this checkout (tools/console/..)
 [ -f .git ] && { echo "$0: console owner only, from the main checkout; this is a linked worktree (docs/worktrees.md)"; exit 1; }
+[ "$#" -ge 2 ] || { echo "usage: $0 <name> <seconds> [flags...]" >&2; exit 2; }
 name=$1; secs=$2; shift 2
 R=${RUNS:-work/scratch}
 mkdir -p "$R"
 # A run named in $RUNS/skip-runs.txt is skipped (to reorder a running batch).
-grep -qx "$name" "$R/skip-runs.txt" 2>/dev/null && { echo "skipped $name"; exit 0; }
+grep -Fqx -- "$name" "$R/skip-runs.txt" 2>/dev/null && { echo "skipped $name"; exit 0; }
 S=${SESSION:-session_nosync.sh}
-shots=$(echo "$@" | grep -o 'ux0:data/rub/[A-Za-z0-9_.-]*\.png' | sort -u)
-pulls=""
-for s in $shots; do f=$(basename $s); pulls="$pulls ux0:/data/rub/$f work/shots/$name-$f"; done
-uv run tools/downgrade/lock.py run vita-device "rubinite: $name" --wait 7200 -- bash -c "
-  bash tools/console/$S $R/$name $secs $* ;
-  [ -n \"$pulls\" ] && uv run python tools/console/pull.py $pulls" > $R/$name.outer 2>&1
-uv run python -I tools/console/summarize.py $R/$name.log
-uv run python -I tools/console/nre_sites.py $R/$name.log ${NRE_MODULE:-work/scratch/sym-normal/il2CppAssemblies.suprx} | head -12 | cut -c1-200
+uv run tools/downgrade/lock.py run vita-device "rubinite: $name" --wait 7200 -- bash -c '
+  session=$1; out=$2; name=$3; secs=$4; shift 4
+  bash "$session" "$out" "$secs" "$@" || exit $?
+  pulls=()
+  while IFS= read -r path; do
+    file=${path##*/}
+    pulls+=("ux0:/data/rub/$file" "work/shots/$name-$file")
+  done < <(printf "%s\n" "$@" | grep -o "ux0:data/rub/[A-Za-z0-9_.-]*\.png" | sort -u)
+  if ((${#pulls[@]})); then uv run python tools/console/pull.py "${pulls[@]}"; fi
+' fight2 "tools/console/$S" "$R/$name" "$name" "$secs" "$@" > "$R/$name.outer" 2>&1 || exit $?
+uv run python -I tools/console/summarize.py "$R/$name.log" || exit $?
+uv run python -I tools/console/nre_sites.py "$R/$name.log" "${NRE_MODULE:-work/scratch/sym-normal/il2CppAssemblies.suprx}" | head -12 | cut -c1-200

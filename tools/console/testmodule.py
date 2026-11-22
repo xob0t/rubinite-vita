@@ -21,6 +21,7 @@ autoplay batches in the HANDOFF Log); only the console owner syncs.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,14 +34,17 @@ sys.path.insert(0, str(ROOT / 'tools' / 'builder'))
 
 
 def folder(name):
-    if not name or any(c in name for c in '/\\:') or name.startswith('.'):
+    if not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', name) or os.path.isreserved(name) or name.endswith('.'):
         sys.exit(f'bad name {name!r}: one folder name under work/')
     import common
 
     reserved = {'bin', 'builder', 'scratch', 'scan-cache', 'decompiled', 'src', 'shaders', 'livearea', 'fmod-clips'}
-    if name in reserved or name.startswith(('assemblies-', 'rip-', 'rub-', 'link-')):
+    if name.lower() in reserved or name.lower().startswith(('assemblies-', 'rip-', 'rub-', 'link-')):
         sys.exit(f'work/{name} is pipeline state: pick another name')
-    return common.WORK / name
+    path = common.WORK / name
+    if path.resolve() != common.WORK.resolve() / name:
+        sys.exit(f'{path} is redirected outside its own folder')
+    return path
 
 
 def rewrite(name, platform, compile_only):
@@ -110,6 +114,8 @@ def module(name):
     import il2cpp
     import paths
 
+    if problem := paths.common.root_too_long():
+        sys.exit(problem)
     here = folder(name)
     assemblies, out = here / 'assemblies', here / 'out'
     ours = {p.name: p for p in assemblies.glob('*.dll')}
