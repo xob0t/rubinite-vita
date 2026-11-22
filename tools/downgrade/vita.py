@@ -552,12 +552,18 @@ def module_fingerprints(core):
 
 def game_symbols(build: Path, wanted: int | None, dump: Path):
     """The symbols of the IL2CPP module the dump ran: the build's when its fingerprint matches, else a
-    copy kept at a sync (keep_symbols), else the newest copy sent before the dump, with a warning."""
+    copy kept at a sync (keep_symbols) or in work/symbols (build_symbols.py), else the newest copy sent before the dump,
+    with a warning."""
     current = build / 'SymbolFiles' / 'il2CppAssemblies.suprx'
     if wanted is None or (current.exists() and fingerprint(current.read_bytes()) == wanted):
         return current, True
     kept = SYMBOLS / f'{wanted:08x}' / current.name
     if kept.exists():
+        print(f"game symbols: {kept.relative_to(ROOT)} (the dump's module {wanted:08x})")
+        return kept, True
+    import build_symbols  # work/symbols/: every snapshot build's and every runner-sent module's symbols
+
+    if (kept := build_symbols.find(fingerprint_=wanted)) is not None:
         print(f"game symbols: {kept.relative_to(ROOT)} (the dump's module {wanted:08x})")
         return kept, True
     try:

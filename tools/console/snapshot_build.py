@@ -37,6 +37,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools' / 'downgrade'))
+import build_symbols  # noqa: E402
 import common  # noqa: E402
 import lock  # noqa: E402
 import stages  # noqa: E402
@@ -361,6 +362,14 @@ def build(args):
         record = stages.read_record(out)
         record.setdefault('code', {})['assumed_code'] = assumed
         stages.write_record(out, record)
+    # The game module's symbols, per build (work/symbols/<code commit>/), for crash dumps and RUB_NRE logs of this
+    # build after builds/ is rebuilt (tools/downgrade/build_symbols.py; vita.py and nre_sites.py look there).
+    try:
+        code_commit = (stages.read_record(out).get('code') or {}).get('commit') or commit
+        kept = build_symbols.keep(out, commit=code_commit, source=f'snapshot {kind} of {commit[:12]} -> {out}')
+    except Exception as e:  # noqa: BLE001 - the build itself is done; say so and go on
+        say(f'WARNING: game symbols not kept: {e}')
+        kept = None
     vpk = out.with_name(out.name + '.vpk')
     digest = sha256(vpk) if 'package' in stage_list and vpk.exists() else None
     info = out / stages.INFO
@@ -371,7 +380,8 @@ def build(args):
         say(f'{vpk} ({vpk.stat().st_size / 2**20:.0f} MB) sha256 {digest}')
     post(args, f'SNAPSHOT BUILD done: {kind} of {commit[:12]} -> {out} ({steps})'
          + (f'; VPK {vpk.name} sha256 {digest}' if digest else '') + (f'; {info}' if info else '')
-         + (f'; assumed code: {", ".join(assumed)}' if assumed else ''))  # fmt: skip
+         + (f'; assumed code: {", ".join(assumed)}' if assumed else '')
+         + (f'; symbols {kept.parent.relative_to(ROOT).as_posix()}' if kept else '; NO game symbols kept'))  # fmt: skip
     return 0
 
 

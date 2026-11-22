@@ -190,6 +190,76 @@ with patch.object(runner, 'time', clock):
 expect('old end marker is skipped, final tagged log wins over gone poll',
        end == 'RUB_SCENES-done' and secs == 85 and target.reads == 2)
 
+# The console run by run (console_request): one hold to sync, one per run, a resume on the same build, a re-sync when
+# the console or the build changed, and the report once every run has a record.
+per = json.loads(json.dumps(base))
+per['name'] = 'test-per-run'
+per['runs'] = [{'name': 'a', 'scenes': ['BeastLevel'], 'flags': []}, {'name': 'b', 'scenes': ['BeastLevel'], 'flags': []}]
+per = json.loads(json.dumps(per))
+runner.validate(per)
+holds, finished = [], []
+fake_build = {'module': None, 'module_sha256': 'm1'}
+current = {'build': fake_build, 'installed': None}
+
+
+class Proc:
+    def __init__(self, rc):
+        self.returncode = rc
+
+
+def fake_subprocess_run(cmd, cwd=None):
+    holds.append(cmd[cmd.index('vita-device') + 1])
+    sub = cmd[cmd.index('tools/console/runner.py') + 1:]
+    args = type('A', (), {'name': sub[1], 'run': sub[2] if len(sub) > 2 and not sub[2].startswith('--') else None,
+                          'min_battery': 5})()
+    return Proc({'_prepare': runner.cmd_prepare, '_run': runner.cmd_run_one}[sub[0]](args))
+
+
+def fake_run_one(request, run, target, trace, min_battery, multirun, folder):
+    return {'name': run['name'], 'flags': [], 'tag': 't', 'end': 'x', 'console_s': 1, 'tagged': True}
+
+
+real_cmd_run_one = runner.cmd_run_one
+old_results = runner.RESULTS
+runner.RESULTS = Path(fixture.name) / 'results'
+with patch.object(runner.subprocess, 'run', fake_subprocess_run), \
+        patch.object(runner, 'require_runner_lock', lambda name: None), \
+        patch.object(runner, 'find', lambda name, pending=False: (Path('q.json'), per)), \
+        patch.object(runner, 'prepare', lambda path, request, target, trace: (current['build'], False)), \
+        patch.object(runner, 'build_info', lambda request: current['build']), \
+        patch.object(runner, 'installed_module', lambda: None if current['installed'] != 'other' else 'x'), \
+        patch.object(runner, 'run_one', fake_run_one), \
+        patch.object(runner, 'post', lambda line: None), \
+        patch.object(runner, 'finish', lambda path, request, records, build, started, target, trace:
+                     finished.append([r['name'] for r in records])):
+    # 1: the state from an earlier, stopped runner says a ran on this build: only b runs
+    runner.write_state(per, {'build': fake_build, 'multirun': False, 'runs_key': runner.runs_key(per),
+                             'started': 'then', 'records': [fake_run_one(per, per['runs'][0], None, None, 0, 0, None)]})
+    rc = runner.console_request(per, 5)
+    expect('per run: resumes after a, one sync hold and one hold for b, then the report',
+           rc == 0 and finished == [['a', 'b']] and len(holds) == 2 and 'sync' in holds[0] and '/b (run 2 of 2' in holds[1])
+    # 2: another build since the state: starts over; the console changes before b: a re-sync, then b
+    holds.clear()
+    finished.clear()
+    runner.write_state(per, {'build': {'module': None, 'module_sha256': 'old'}, 'multirun': False,
+                             'runs_key': runner.runs_key(per), 'started': 'then', 'records': [{'name': 'a'}]})
+    calls = {'n': 0}
+
+    def changing_cmd_run_one(args):
+        calls['n'] += 1
+        current['installed'] = 'other' if calls['n'] == 2 else None
+        if calls['n'] == 2:
+            return runner.NOT_INSTALLED
+        return real_cmd_run_one(args)
+
+    with patch.object(runner, 'cmd_run_one', changing_cmd_run_one):
+        rc = runner.console_request(per, 5)
+    expect('per run: a new build starts over; NOT_INSTALLED re-syncs before the run',
+           rc == 0 and finished == [['a', 'b']] and [h.split()[-1] if 'sync' in h else h.split('/')[1][0] for h in holds]
+           == ['(short)', 'a', 'b', '(short)', 'b'])
+runner.RESULTS = old_results
+
+
 fixture.cleanup()
 print('all passed' if not failures else f'{failures} failed')
 sys.exit(1 if failures else 0)
