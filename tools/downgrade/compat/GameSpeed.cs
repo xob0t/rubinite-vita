@@ -15,7 +15,8 @@ using UnityEngine;
 //   unity=   Time.realtimeSinceStartup seconds per process-clock second
 //   rtc=     process-clock seconds per real-time-clock second (na where the RTC doesn't move: Vita3K)
 //   steps=   FixedUpdates per game second at time scale 1 (the fixed step's rate: 62.5 at the game's 0.016 s)
-//   clamped= frames whose unscaled delta Unity clamped to maximumDeltaTime (each loses game time)
+//   clamped= frames whose unscaled delta Unity clamped to maximumDeltaTime (each loses game time; those over 1 s, a
+//            load's stall, are left out of speed=, the shorter ones count: -rub-max-step 0.1's are a speed change)
 //   gtime=   Time.time, utime= Time.unscaledTime (absolute, for comparisons across beats and logs)
 // The RUB_FRAMES lines (Autoplay.cs FrameStats, MultiRun.cs: scene, fight, A/B segments and sets) carry speed= and
 // speedS= of their own frames (Window).
@@ -76,7 +77,7 @@ namespace RubCompat
                     real += interval;
                     unscaled += Time.unscaledDeltaTime;
                     scaled += interval * scale;
-                    if (scale == 1f && lastScale == 1f)
+                    if (scale == 1f && lastScale == 1f && interval <= 1.0)  // a load's stall (over 1 s) is in clamped=, not speed=
                     {
                         frameReal = interval;
                         frameGame = Time.deltaTime;
