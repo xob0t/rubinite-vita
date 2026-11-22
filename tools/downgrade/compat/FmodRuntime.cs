@@ -415,7 +415,7 @@ namespace RubCompat
         {
             if (clips[index] == null)
             {
-                clips[index] = Resources.Load<AudioClip>("FmodData/" + Data.clips[index].path);
+                clips[index] = LoadTimer.Load<AudioClip>("FmodData/" + Data.clips[index].path);  // timed like the game's loads
                 if (clips[index] == null) Debug.Log("RUB_FMOD no clip FmodData/" + Data.clips[index].path);
             }
             return clips[index];
