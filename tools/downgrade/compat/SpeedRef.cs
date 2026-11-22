@@ -104,6 +104,8 @@ namespace RubCompat
 
         static void End(Component player)
         {
+            // this frame's animation time too, or the window's real time is a frame longer than its clip time (2 % at 30 fps)
+            if (player != null) Sample(Get(player, "animator") as Animator);
             measuring = false;
             double real = (clock.ElapsedTicks - startTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
             if (player == null || real < 0.5) return;
