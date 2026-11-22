@@ -351,14 +351,13 @@ class Builder:
                 continue
             points = fb.curve_points(curve, slot < 0)
             value_map = self.value_map(controller.target, controller.prop)
-            ys = [fb.map_value(value_map, y) if value_map else y for _, y, _, _ in points]
+            xs, ys, steps = mapped_curve(points, value_map)
+            if len(xs) > len(points):
+                self.notes['automation segments split at their property map\'s corners'] += 1
             if controller.prop == fb.PROP_INTENSITY:
                 ys = [y / 100.0 if value_map and max(abs(v) for v in ys) > 1.5 else y for y in ys]
             a = len(automation)
-            automation.append({
-                'property': controller.prop, 'parameter': slot, 'x': [pt[0] for pt in points], 'y': ys,
-                'step': [pt[3] == 3 for pt in points],
-            })  # fmt: skip
+            automation.append({'property': controller.prop, 'parameter': slot, 'x': xs, 'y': ys, 'step': steps})
             hit = False
             for i, targets in controllers_for.items():
                 if controller.target in targets:
@@ -435,6 +434,38 @@ class Builder:
             'banks': self.banks, 'events': self.events, 'snapshots': self.snapshots, 'buses': self.buses,
             'vcas': vcas, 'parameters': self.params, 'instruments': self.instruments, 'clips': self.clips,
         }
+
+
+def mapped_curve(points, value_map):
+    """An automation curve in its property's unit: (xs, ys, steps), what the runtime interpolates linearly.
+
+    FMOD keeps a curve's values in the property's control units (a volume curve in fader units, -42 for -80 dB)
+    and draws and interpolates the curve in them; the property map turns the value at the cursor into decibels.
+    Mapping only the points and interpolating the decibels made a fade from silence far too quiet in between
+    (playtest 2026-11-22: the Intro cutscene's music, at LocalSoundFade 0.635 of a -42..0 fader curve, played
+    at -29 dB instead of -15 dB, below hearing on the PS Vita). The map is piecewise linear in the control
+    units, so a segment comes out exact when it is split where its value crosses one of the map's corners.
+    The points' curve shapes are not read (the segments are straight in control units)."""
+    if not value_map:
+        return [p[0] for p in points], [p[1] for p in points], [p[3] == 3 for p in points]
+    corners = [x for x, _ in value_map]
+    xs, ys, steps = [], [], []
+    for i, (x, raw, _, kind) in enumerate(points):
+        xs.append(x)
+        ys.append(fb.map_value(value_map, raw))
+        steps.append(kind == 3)
+        if kind == 3 or i + 1 == len(points):
+            continue
+        x1, raw1 = points[i + 1][0], points[i + 1][1]
+        if x1 <= x or raw1 == raw:
+            continue
+        lo, hi = min(raw, raw1), max(raw, raw1)
+        inner = sorted((c for c in corners if lo < c < hi), reverse=raw1 < raw)
+        for c in inner:
+            xs.append(x + (x1 - x) * (c - raw) / (raw1 - raw))
+            ys.append(fb.map_value(value_map, c))
+            steps.append(False)
+    return xs, ys, steps
 
 
 def build_data(game: Path, platform: str):

@@ -53,7 +53,10 @@ namespace RubCompat
             "                         from Diag's Update: a dump some ms later samples the rendering, not the next frame's scripts\n" +
             "-rub-find <regex> <s>   s seconds after each scene load, log every renderer (active or not) whose hierarchy path matches\n" +
             "                         the regex: active, enabled, isVisible, bounds, mesh, materials and shaders (RUB_FIND), for\n" +
-            "                         what looks missing in play";
+            "                         what looks missing in play\n" +
+            "-rub-watch <regex> <s>  every s seconds (default 1), log every active transform whose hierarchy path matches: world\n" +
+            "                         and local position, lossy scale, a camera's fov/size, a canvas's mode and scale, a\n" +
+            "                         director's time (RUB_WATCH), for cameras and cutscenes that go wrong over time";
 
         static string[] args;
         static string sceneToLoad;
@@ -63,6 +66,8 @@ namespace RubCompat
         static bool noVsync, mute, visibleTop, inputLog, directors;
         static System.Text.RegularExpressions.Regex findPattern;
         static float findAfter = -1f;
+        static System.Text.RegularExpressions.Regex watchPattern;
+        static float watchEvery = 1f, lastWatch;
         static float texturesAfter = -1f;
         static bool texturesLogged, watchExceptions;
         static float stallDump = -1f, stallAfter;
@@ -137,6 +142,12 @@ namespace RubCompat
             {
                 findPattern = new System.Text.RegularExpressions.Regex(find);
                 findAfter = RubFlags.NumberAt(args, "-rub-find", 2, 5f);
+            }
+            string watch = RubFlags.Value(args, "-rub-watch");
+            if (watch != null)
+            {
+                watchPattern = new System.Text.RegularExpressions.Regex(watch);
+                watchEvery = RubFlags.NumberAt(args, "-rub-watch", 2, 1f);
             }
             stallDump = RubFlags.Number(args, "-rub-stall-dump", -1f);
             stallAfter = RubFlags.Number(args, "-rub-stall-after", 0f);
@@ -308,11 +319,55 @@ namespace RubCompat
                 found = true;
                 FindRenderers();
             }
+            if (watchPattern != null && now - lastWatch >= watchEvery)
+            {
+                lastWatch = now;
+                WatchTransforms();
+            }
             if (quitAfter >= 0f && now - started >= quitAfter)
             {
                 Debug.Log("RUB_DIAG quitting");
                 FrameStats.Final("quit-after");  // rubinite-autoplay: RUB_FRAMES run/fight totals
                 Application.Quit();
+            }
+        }
+
+        // -rub-watch (playtest 1): the active transforms whose hierarchy path matches, with what moves a camera or a
+        // canvas over a cutscene, and the selected UI object with its graphic's material and colour.
+        static void WatchTransforms()
+        {
+            var line = new StringBuilder();
+            int count = 0;
+            foreach (Transform t in UnityEngine.Object.FindObjectsOfType<Transform>())
+            {
+                string path = Hierarchy.Full(t);
+                if (!watchPattern.IsMatch(path)) continue;
+                if (++count > 40) break;
+                line.Length = 0;
+                line.Append("RUB_WATCH ").Append(path).Append(" pos=").Append(t.position.ToString("F2"))
+                    .Append(" local=").Append(t.localPosition.ToString("F2")).Append(" scale=").Append(t.lossyScale.ToString("F4"));
+                var camera = t.GetComponent<Camera>();
+                if (camera != null)
+                    line.Append(" cam=").Append(camera.enabled ? 1 : 0).Append(camera.orthographic ? " ortho=" + camera.orthographicSize.ToString("F2") : " fov=" + camera.fieldOfView.ToString("F2"))
+                        .Append(" depth=").Append(camera.depth.ToString("F0")).Append(" mask=").Append(camera.cullingMask);
+                var canvas = t.GetComponent<Canvas>();
+                if (canvas != null)
+                    line.Append(" canvas=").Append(canvas.renderMode).Append(" sf=").Append(canvas.scaleFactor.ToString("F3"))
+                        .Append(" cam=").Append(canvas.worldCamera == null ? "none" : canvas.worldCamera.name);
+                var director = t.GetComponent<UnityEngine.Playables.PlayableDirector>();
+                if (director != null)
+                    line.Append(" director=").Append(director.state).Append(" t=").Append(director.time.ToString("F2"));
+                Debug.Log(line.ToString());
+            }
+            var events = UnityEngine.EventSystems.EventSystem.current;
+            GameObject selected = events == null ? null : events.currentSelectedGameObject;
+            if (selected != null)
+            {
+                var graphic = selected.GetComponent<UnityEngine.UI.Graphic>();
+                Debug.Log("RUB_WATCH selected " + Hierarchy.Full(selected.transform) + (graphic == null ? "" :
+                    " material=" + (graphic.material == null ? "none" : graphic.material.name + "/" + (graphic.material.shader == null ? "none" : graphic.material.shader.name)
+                    + " kw=" + string.Join(",", graphic.material.shaderKeywords)) + " color=" + graphic.color.ToString("F2") +
+                    " crColor=" + graphic.canvasRenderer.GetColor().ToString("F2")));
             }
         }
 

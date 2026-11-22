@@ -21,6 +21,16 @@ Shaders the builder can't build (all platforms): [E] the magenta rectangles (Mas
     either). They go onto the CG twins Particles/Alpha Blended and Particles/Additive with _TintColor 0.5, which draw
     the same (2 x tint x vertex colour x texture).
 
+The Selected state (all platforms; playtest 2026-11-22, 'menu buttons not highlighted when focused'):
+  Unity 2019.1 gave Selectable a Selected state of its own: the object the EventSystem has selected (pad focus) shows
+  m_SelectedColor (and m_SelectedSprite), and Highlighted became the mouse's hover only. Unity 2018.2 has no Selected
+  state: a selected object shows its Highlighted colour and sprite. The game's buttons are made for pad focus: the
+  title's Start Game, Settings and Quit have Highlighted = Normal (no hover look) and a brighter, more opaque
+  Selected colour, so on the PS Vita focus showed nothing. Each ColorBlock's Highlighted colour and each SpriteState's
+  Highlighted sprite take their Selected values, which is what Unity 6 draws on pad focus. Mouse hover, which 2018.2
+  also shows as Highlighted, doesn't happen on the PS Vita. Animation triggers stay: no Selectable of the game uses
+  the Animation transition.
+
     overlay.update(bug_overlay(exported, overlay))
 """
 
@@ -29,7 +39,7 @@ from pathlib import Path
 
 import yaml
 
-from asset_rules import current_text
+from asset_rules import current_bytes, current_text
 from common import log, meta_of, stable_meta
 
 FOLDER = Path('Assets') / 'Resources' / 'RubBugs'
@@ -125,9 +135,51 @@ def material_overlay(exported: Path, overlay: dict):
     return out
 
 
+# A ColorBlock's and a SpriteState's Highlighted value, with the Selected one a few lines on (any indentation: the
+# Selectables' m_Colors and m_SpriteState, and a script's own ColorBlock fields).
+HIGHLIGHTED_COLOR = re.compile(
+    rb'(\n( +)m_HighlightedColor: )([^\n]*)(\n\2m_PressedColor: [^\n]*\n\2m_SelectedColor: )([^\n]*)')
+HIGHLIGHTED_SPRITE = re.compile(
+    rb'(\n( +)m_HighlightedSprite: )([^\n]*)(\n\2m_PressedSprite: [^\n]*\n\2m_SelectedSprite: )([^\n]*)')
+SELECTABLE_SUFFIXES = ('.unity', '.prefab', '.asset')
+
+
+def selected_state_overlay(exported: Path, overlay: dict):
+    """The Selected colours and sprites as the Highlighted ones (see the module's docstring)."""
+    from common import listing
+
+    out, counts = {}, {'colours': 0, 'sprites': 0, 'blocks': 0}
+
+    def take_selected(kind):
+        def sub(m):
+            counts['blocks'] += kind == 'colours'
+            if m[3] == m[5]:
+                return m[0]
+            counts[kind] += 1
+            return m[1] + m[5] + m[4] + m[5]
+
+        return sub
+
+    for relative, stat in listing(exported / 'Assets').items():
+        if stat is None or relative.suffix not in SELECTABLE_SUFFIXES:
+            continue
+        path = Path('Assets') / relative
+        data = current_bytes(exported, overlay, path)
+        if b'm_SelectedColor: ' not in data and b'm_SelectedSprite: ' not in data:
+            continue
+        new = HIGHLIGHTED_COLOR.sub(take_selected('colours'), data)
+        new = HIGHLIGHTED_SPRITE.sub(take_selected('sprites'), new)
+        if new != data:
+            out[path] = new
+    log(f'bug_rules: Selected state: {counts["colours"]} of {counts["blocks"]} colour blocks and {counts["sprites"]} '
+        f'sprite states given their Selected look as the Highlighted one, in {len(out)} files')
+    return out
+
+
 def bug_overlay(exported: Path, overlay: dict):
     return {
         **material_overlay(exported, overlay),
+        **selected_state_overlay(exported, overlay),
         meta_of(FOLDER): stable_meta('folder', FOLDER, 'DefaultImporter').encode(),
         ROOT_MOTION: root_motion_text(exported, overlay).encode(),
         meta_of(ROOT_MOTION): stable_meta('asset', 'RubBugs/RootMotion.txt', 'TextScriptImporter').encode(),

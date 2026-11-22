@@ -51,7 +51,13 @@ TRANSFORM_CURVES = (
     ('m_ScaleCurves', 3, 0, 'xyz'),
 )
 # (classID, property) bound by the engine rather than by a property hash: (attribute, customType).
-CUSTOM_BINDINGS = {(212, 'm_Sprite'): (0, 23)}
+# A RectTransform's Pos Z (m_LocalPosition.z) goes through the RectTransform binding (customType 28, the property's
+# hash as the attribute), as in the game's own clip: as a plain property binding 2018.2 never wrote it (the Vita3K
+# probe -rub-watch, 2026-11-22), so the Intro cutscene's depth moves (Recorded_141: FollowImage, which its
+# Cinemachine camera follows, BOSS, the boss cards) stood still and the camera stayed close: the 'absurdly zoomed
+# in' cutscene of the playtest. The other RectTransform properties (anchored position, size) are written by the
+# plain binding and stay as they are; m_LocalPosition.x and .y are plain bindings in the game's clip too.
+CUSTOM_BINDINGS = {(212, 'm_Sprite'): (0, 23), (224, 'm_LocalPosition.z'): (zlib.crc32(b'm_LocalPosition.z'), 28)}
 # The editor-only curve arrays the build leaves empty.
 EDITOR_CURVES = (
     'm_RotationCurves', 'm_CompressedRotationCurves', 'm_EulerCurves', 'm_PositionCurves', 'm_ScaleCurves',
