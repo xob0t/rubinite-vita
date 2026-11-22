@@ -125,6 +125,13 @@ namespace RubCompat
             }
         }
 
+        // A line straight into the log's queue, without Debug.Log (Unity's logging allocates through its own allocator):
+        // Threads' stall report, which must get out while the main thread may hold that allocator (bugs (5)).
+        internal static void Direct(string message)
+        {
+            Write(message, "", LogType.Log);
+        }
+
         static void Write(string message, string stack, LogType type)
         {
             lock (gate)
