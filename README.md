@@ -17,8 +17,6 @@ You bring your own copy, and the pipeline only reads it.
 You need Windows 10 or 11 on x64, Rubinite from Steam, and about 10 GB of free disk space.
 
 Put this folder at `C:\rubinite`. You can also clone this repository there.
-Unity's IL2CPP crashes if the folder's path is longer than 72 characters, and `C:\rubinite` keeps it well under.
-If the path is too long, the build says so and stops before it starts.
 From the folder, run:
 
 ```powershell
