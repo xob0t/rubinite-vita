@@ -125,7 +125,23 @@ namespace RubCompat
             }
         }
 
+        // A line straight into the log's queue, without Debug.Log and without any Unity call (a hung main thread may hold
+        // a lock Unity's logging needs): Threads' stall report and the stall dump's last line (bugs (5)). Its time is
+        // realtimeSinceStartup as of the last line logged the normal way, plus the time since.
+        internal static void Direct(string message)
+        {
+            Write(message, "", LogType.Log, true);
+        }
+
+        static float lastRealtime;
+        static readonly Stopwatch sinceLast = Stopwatch.StartNew();
+
         static void Write(string message, string stack, LogType type)
+        {
+            Write(message, stack, type, false);
+        }
+
+        static void Write(string message, string stack, LogType type, bool direct)
         {
             lock (gate)
             {
@@ -136,8 +152,16 @@ namespace RubCompat
                     repeats++;
                     return;
                 }
+                float now;
+                if (direct) now = lastRealtime + (float)sinceLast.Elapsed.TotalSeconds;
+                else
+                {
+                    now = lastRealtime = Time.realtimeSinceStartup;
+                    sinceLast.Reset();
+                    sinceLast.Start();
+                }
                 string line = (repeats > 0 ? "  (the line above " + repeats + " more times)\n" : "") +
-                              Time.realtimeSinceStartup.ToString("F2") + " " + entry.TrimEnd();
+                              now.ToString("F2") + " " + entry.TrimEnd();
                 last = entry;
                 repeats = 0;
                 written += line.Length + 1;

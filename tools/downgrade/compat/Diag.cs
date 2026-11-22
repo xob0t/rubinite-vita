@@ -155,6 +155,8 @@ namespace RubCompat
             if (stallDump > 0f) new System.Threading.Thread(WatchForStall) { IsBackground = true, Name = "RubStallWatch" }.Start();
             stallFromRender = RubFlags.Value(args, "-rub-stall-from") == "render";
             if (stallFromRender) Application.onBeforeRender += MarkFrameStart;
+            nativeStall = RubFlags.Number(args, "-rub-native-stall", -1f);
+            if (nativeStall > 0f && RubFlags.Vita) Application.onBeforeRender += NativeWatchFrame;
             if (RubFlags.Has(args, "-rub-help")) Debug.Log("RUB_DIAG flags:\n" + Help);
             var probe = new GameObject("RubDiag");
             DontDestroyOnLoad(probe);
@@ -182,6 +184,22 @@ namespace RubCompat
         // scene load) can't say what it spends its time on, and the console has no sampling profiler.
         // Crashing the player mid-frame leaves a core dump with every thread's stack, the main
         // thread's among them (vita.py crashes --pull --thread main).
+        // -rub-native-stall <s> (bugs (5); with -rub-stall-after <t>): RubClock's native watchdog crashes the process when no
+        // frame has rendered for s seconds, armed once t seconds have passed since startup. It runs on a native thread, so it
+        // fires even when every managed thread has stopped (Ghost's console freeze stopped the managed -rub-stall-dump).
+        static float nativeStall = -1f;
+        static bool nativeArmed;
+        [System.Runtime.InteropServices.DllImport("RubClock")] static extern int RubWatchFrame();
+        [System.Runtime.InteropServices.DllImport("RubClock")] static extern int RubWatchStart(int ms);
+
+        static void NativeWatchFrame()
+        {
+            RubWatchFrame();
+            if (nativeArmed || Time.realtimeSinceStartup < stallAfter) return;
+            nativeArmed = true;
+            Debug.Log("RUB_STALL native watchdog armed: " + nativeStall + " s without a frame crashes for a dump (" + RubWatchStart((int)(nativeStall * 1000f)) + ")");
+        }
+
         static void WatchForStall()
         {
             while (true)
@@ -191,7 +209,8 @@ namespace RubCompat
                 if (started == 0) continue;
                 double seconds = (clock.ElapsedTicks - started) / (double)System.Diagnostics.Stopwatch.Frequency;
                 if (seconds < stallDump || frameStartTime < stallAfter) continue;
-                Debug.Log("RUB_STALL_DUMP a frame has taken " + seconds.ToString("F1") + " s: crashing for a dump");
+                // Not Debug.Log: a hung main thread may hold a lock Unity's logging needs (bugs (5): the dump never came).
+                ProbeFiles.Direct("RUB_STALL_DUMP a frame has taken " + seconds.ToString("F1") + " s: crashing for a dump");
                 ProbeFiles.Flush(3000);  // the queued lines, before the crash loses them
                 System.Runtime.InteropServices.Marshal.WriteInt32(new IntPtr(16), 0);  // unmapped: a data abort
                 Environment.FailFast("RubCompat stall dump");

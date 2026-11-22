@@ -178,7 +178,10 @@ class FakeTarget:
         return 'alive' if self.calls == 1 else 'gone'
 
     def alive(self, perf):
-        return perf == 'alive'
+        return perf in ('alive', 'frozen')
+
+    def frozen(self, perf):
+        return perf == 'frozen'
 
     def log(self, timeout):
         self.reads += 1
@@ -194,6 +197,27 @@ with patch.object(runner, 'time', clock):
     end, secs = runner.wait_for_end(target, single, 'test', True, Path(fixture.name), print)
 expect('old end marker is skipped, final tagged log wins over gone poll',
        end == 'RUB_SCENES-done' and secs == 85 and target.reads == 2)
+
+
+
+class CrashedTarget(FakeTarget):
+    # Draws for two polls, then the shell draws over the listed app (the console's crash report).
+    def perf(self, timeout):
+        self.calls += 1
+        return 'alive' if self.calls <= 2 else 'frozen'
+
+    def tail(self, timeout):
+        return ''
+
+    def log(self, timeout):
+        self.reads += 1
+        return 'args: -rub-tag test' + chr(10) + '2.0 HEARTBEAT t=1'
+
+
+clock, target = FakeClock(), CrashedTarget()
+with patch.object(runner, 'time', clock):
+    end, secs = runner.wait_for_end(target, single, 'test', True, Path(fixture.name), print)
+expect('three frozen polls end the run as crashed, long before the cap', end == 'crashed' and secs == 100)
 
 # The console run by run (console_request): one hold to sync, one per run, a resume on the same build, a re-sync when
 # the console or the build changed, and the report once every run has a record.

@@ -5,6 +5,8 @@
 //                     Unity 6 puts them); -rub-timeline-root-log for RUB_TLROOT lines of what it writes.
 //   -rub-ripple-grab off|game (PS Vita default off) RippleGrab below: PlagueRoot's grab-distortion ripples ([G] black blob).
 //   -rub-ui-select on|off     (default on) SelectionResync below: a menu's first selection shows as selected.
+//   -rub-ps-sort on|off       (default on) ParticleSortModes below: particle renderers sorted by Unity 6's Depth mode
+//                     (unknown to 2018.2: the Ghost console crash) sort by Distance.
 //   -rub-bugs-probe   RUB_BUGS lines: the player's and the training dummies' root motion (Animator.velocity,
 //                     deltaPosition, hasRootMotion, Actor.velocity, Rigidbody2D.velocity) every frame while the player
 //                     dashes or a DimonCore swings, and a census of the Animators that have an OnAnimatorMove script.
@@ -1350,6 +1352,64 @@ namespace RubCompat
         }
     }
 
+    // bugs (5), the Ghost console freeze: 27 of the game's particle renderers (Ghost's DownArrow, the bow puppet's arrows,
+    // PlagueRootBodyExplosionFX, FlameCircle, FlowerAttack...) sort their particles by Depth, ParticleSystemSortMode 4,
+    // which Unity 2018.2 doesn't have (None, Distance, OldestInFront, YoungestInFront). Its geometry job then reads a
+    // sort index list that was never written: on the console the render thread took a data abort in ParticleGeomInit
+    // (particle index 0x3c800000) the moment the bow puppet's arrows landed, every run; Vita3K reads the garbage without
+    // faulting. Depth sorts along the camera's view, which for the game's 2D orthographic cameras orders the same as
+    // Distance. Every ParticleSystemRenderer loaded (scene objects and prefab assets alike, so later instances are
+    // right too) gets Distance at each scene load and 2 s and 10 s after it (the pools fill after the load).
+    // tools/downgrade/bug_rules.py fixes the data the same way; this covers builds made before it.
+    //   -rub-ps-sort on|off   (default on)
+    public class ParticleSortModes : MonoBehaviour
+    {
+        static ParticleSortModes instance;
+        float[] checks = new float[0];
+        int fixedCount;
+
+        internal static void Install(string[] args)
+        {
+            if (RubFlags.Value(args, "-rub-ps-sort", "on", "off") != "on" || instance != null) return;
+            var go = new GameObject("RubParticleSortModes");
+            DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideInHierarchy;
+            instance = go.AddComponent<ParticleSortModes>();
+            instance.Fix("start");
+            UnityEngine.SceneManagement.SceneManager.sceneLoaded += (scene, loadMode) =>
+            {
+                instance.Fix(scene.name);
+                float now = Time.unscaledTime;
+                instance.checks = new[] { now + 2f, now + 10f };
+            };
+        }
+
+        void Update()
+        {
+            for (int i = 0; i < checks.Length; i++)
+            {
+                if (checks[i] < 0f || Time.unscaledTime < checks[i]) continue;
+                checks[i] = -1f;
+                Fix("later");
+            }
+        }
+
+        void Fix(string when)
+        {
+            int n = 0;
+            string first = null;
+            foreach (ParticleSystemRenderer r in Resources.FindObjectsOfTypeAll<ParticleSystemRenderer>())
+            {
+                if (r == null || (int)r.sortMode <= (int)ParticleSystemSortMode.YoungestInFront) continue;
+                if (first == null) first = r.name;
+                r.sortMode = ParticleSystemSortMode.Distance;
+                n++;
+            }
+            fixedCount += n;
+            if (n > 0) Debug.Log("RUB_PSSORT " + when + ": " + n + " particle renderers sorted by Depth (Unity 6) now by Distance, e.g. " + first + " (" + fixedCount + " so far)");
+        }
+    }
+
     // playtest (2026-11-22, 'menu buttons not highlighted when focused'): Unity 2019.1+ works a Selectable's look out
     // from hasSelection whenever it is drawn, so the EventSystem's selection shows as selected once its button is
     // enabled and interactable. 2018.2 keeps a state that only OnSelect, pointer events and OnEnable set, and its
@@ -1470,6 +1530,7 @@ namespace RubCompat
             TimelineRoot.Configure(args);
             BugsWatch.Install(args);
             RippleGrab.Install(args);
+            ParticleSortModes.Install(args);
             SelectionResync.Install(args);
             pdTest =RubFlags.Has(args, "-rub-bugs-pd-test");
             popup = RubFlags.Has(args, "-rub-bugs-popup");

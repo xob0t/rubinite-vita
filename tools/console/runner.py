@@ -444,6 +444,12 @@ class Console:
     def alive(self, perf):
         return 'app: RUBI' in perf
 
+    def frozen(self, perf):
+        """The app is listed but draws nothing while the system shell draws: a crash or a hang (bugs (5): every Ghost
+        run since 9c14b47 stopped like this; the runner waited to its cap and pulled no dump)."""
+        m = re.search(r'fps: app=([\d.]+) shell=([\d.]+)', perf)
+        return self.alive(perf) and m is not None and float(m.group(1)) == 0 and float(m.group(2)) > 0
+
     def battery(self, perf):
         m = re.search(r'battery: (\d+)%', perf)
         return int(m.group(1)) if m else None
@@ -504,6 +510,9 @@ class Emu(Console):
 
     def alive(self, perf):
         return re.search(rf'^vita3k-{self.n}\s', perf, re.M) is not None
+
+    def frozen(self, perf):
+        return False
 
     def battery(self, perf):
         return None
@@ -596,7 +605,7 @@ def wait_for_end(target, run, tag, multirun, folder, trace):
     markers = end_markers(run, multirun)
     start = time.monotonic()
     end = start + cap
-    seen, gone, i, next_log, mine = False, 0, 0, start + 60, False
+    seen, gone, i, next_log, mine, frozen = False, 0, 0, start + 60, False, 0
     while (remaining := end - time.monotonic()) > 0:
         time.sleep(min(20, remaining))
         if (remaining := end - time.monotonic()) <= 0:
@@ -612,6 +621,9 @@ def wait_for_end(target, run, tag, multirun, folder, trace):
                 seen, gone = True, 0
             elif seen:
                 gone += 1
+            frozen = frozen + 1 if seen and target.frozen(perf) else 0
+            if frozen >= 3:
+                return 'crashed', time.monotonic() - start
         if (remaining := end - time.monotonic()) <= 0:
             break
         if time.monotonic() >= next_log or gone >= 3:
@@ -689,7 +701,12 @@ def run_one(request, run, target, trace, min_battery, multirun, folder):
         trace(f'end: {why} after {secs:.0f} s')
         log = target.log()
         (folder / f'{run["name"]}.log').write_text(log, encoding='utf-8')
-        if why == 'app-gone':
+        if why == 'crashed':
+            # bugs (5): a crash's (or hang's) report is finished once the app is closed (crit6-t3-a's dump came at the
+            # runner's quit).
+            target.quit()
+            time.sleep(30)
+        if why in ('app-gone', 'crashed'):
             crash = target.crashes(pull=True)
             (folder / f'{run["name"]}.crash').write_text(crash, encoding='utf-8')
     finally:
@@ -925,7 +942,7 @@ def judge_run(run, record, log_text, _kind):
             actual[actual.index('-rub-tag') + 1] = expected[expected.index('-rub-tag') + 1]
         if actual != expected:
             rec['problems'].append('the log header has different flags from the request')
-    if record.get('end') in ('cap', 'app-gone'):
+    if record.get('end') in ('cap', 'app-gone', 'crashed'):
         rec['problems'].append(f'ended by {record["end"]}')
     rec['problems'].extend(line.split(' ', 1)[-1][:160] for line in game_errors(lines))
     if any('RUB_NRE' in line for line in lines) and not any(scene['nre'] for scene in rec['scenes']):
