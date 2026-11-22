@@ -222,6 +222,7 @@ The script marks the tree as a build snapshot (`tools/downgrade/stages.py`), and
 In any other linked worktree, `pipeline.py` still stops.
 The script holds `vita-build` for the whole run, taking it itself if needed, and posts a line in the HANDOFF Log when it starts and when it ends or fails.
 A snapshot data build runs `code`, `link` and `project` before `build` in the same invocation.
+If the shared export is stale for the selected commit, put `rip` first in `--stages rip,code,link,project,build,package`.
 Each stage writes its output to `work/snapshot/<time>-<commit>/<stage>.out`, and the stage times go to `times.json` there.
 
 Every builder build writes two files into its build folder:

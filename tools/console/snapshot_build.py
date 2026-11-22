@@ -43,7 +43,14 @@ import stages  # noqa: E402
 
 SLOTS = Path(r'C:\rubinite-vita-build')  # "rubinite-vita": the throttle's match (work/bin/throttle.ps1)
 SHARED = ('work', 'builds', 'artifacts', 'tools/external')  # tools/worktree.py's
-STAGES = ('code', 'link', 'project', 'build', 'package')
+STAGES = ('rip', 'code', 'link', 'project', 'build', 'package')
+DEFAULT_STAGES = STAGES[1:]
+CHECK_EXPORT = (
+    "import sys; sys.path.insert(0, 'tools/downgrade'); import pipeline as p; "
+    "export = p.WORK / ('rip-' + p.TARGET); "
+    "sys.exit(0 if p.rip_is_current(p.DEFAULT_GAME, export, p.TARGET) else "
+    "'Shared export does not match this snapshot. Include rip as the first --stages entry.')"
+)
 DEFAULT_OUT = common.build_folder('vita', version=common.TARGET).resolve()
 HANDOFF = common.WORK / 'HANDOFF.md'
 
@@ -147,7 +154,11 @@ class StageFailed(Exception):
 
 def code_only_check(args, commit, folder):
     """(data commit, [assumed paths]) or a stop with the data-stage files that changed."""
+    if not any(path.is_file() for path in (folder / 'Media').glob('level*')):
+        sys.exit(f'{folder} has no built levels')
     record = stages.read_record(folder)
+    if (folder / stages.RECORD).exists() and not record:
+        sys.exit(f'{folder} has an unreadable build record: build it in full')
     if record.get('data_build_in_progress'):
         sys.exit(f'{folder} has an unfinished data build: build it in full')
     data = record.get('data')
@@ -285,7 +296,7 @@ def build(args):
         ).returncode
     if not (common.WORK / 'bin' / 'throttle.pid').exists():
         say('WARNING: work/bin/throttle.ps1 is not running (the user games on this PC; it stays on)')
-    stamp = time.strftime('%m%d-%H%M')
+    stamp = time.strftime('%m%d-%H%M%S')
     logs = common.WORK / 'snapshot' / f'{stamp}-{commit[:12]}'
     logs.mkdir(parents=True, exist_ok=True)
     kind = 'code-only' if args.code_only else '+'.join(stage_list)
@@ -308,6 +319,8 @@ def build(args):
                     command += ['--data-commit', data_commit]
             else:
                 command = ['tools/downgrade/pipeline.py', stage, *(out_args if stage in ('build', 'package') else [])]
+            if stage == 'project':
+                run_stage('check-export', ['python', '-c', CHECK_EXPORT], slot, logs, times)
             if stage == 'build':
                 out.mkdir(parents=True, exist_ok=True)
                 detach_shared_files(out)
@@ -345,7 +358,7 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--commit', help='the commit to build (a hash, a branch: resolved once, at the start)')
-    parser.add_argument('--stages', default=','.join(STAGES), help=f'comma-separated, of {", ".join(STAGES)}')
+    parser.add_argument('--stages', default=','.join(DEFAULT_STAGES), help=f'comma-separated, of {", ".join(STAGES)}')
     parser.add_argument('--code-only', action='store_true', help='code, link, the code module and package')
     parser.add_argument('--check-only', action='store_true', help='--code-only: only check that it may')
     parser.add_argument('--data-commit', help="--code-only: the data's commit, for a folder from before the records")

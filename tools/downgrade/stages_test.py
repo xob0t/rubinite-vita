@@ -83,6 +83,7 @@ class Stages(unittest.TestCase):
 
     def test_recorded_dirty_and_interrupted_builds_cannot_be_overridden(self):
         args = argparse.Namespace(data_commit='HEAD', assume_code=[])
+        self.write('Media/level0', 'fixture')
         for record in ({'data': {'commit': 'HEAD', 'dirty': ['asset.py']}}, {'data_build_in_progress': True}):
             with patch.object(stages, 'read_record', return_value=record), self.assertRaises(SystemExit):
                 snapshot_build.code_only_check(args, 'HEAD', self.root)
