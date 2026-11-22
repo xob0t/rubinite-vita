@@ -8,7 +8,7 @@ It writes the export and the Unity projects to `work/`, the players and the VPK 
 Prose here is one sentence per line, so a diff shows only the sentences that changed.
 
 You need Windows 10 or 11 on x64, and Rubinite from Steam or GOG.
-The repository's folder needs a path of at most 72 characters for the PS Vita app, such as `C:\rubinite` (see [When something fails](#when-something-fails)).
+Put the repository at `C:\rubinite`: Unity's IL2CPP crashes if the folder's path is longer than 72 characters, and the build stops with a message before it starts if it is (see [When something fails](#when-something-fails)).
 With [uv](https://docs.astral.sh/uv/) installed, the short version is:
 
 ```powershell
