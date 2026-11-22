@@ -234,10 +234,37 @@ namespace RubCompat
 
     public static class UnityEngine_Renderer
     {
-        // forceRenderingOff (2019.3) stops drawing without disabling the component; here it disables it, so a game
-        // that sets both sees the last one win.
-        public static bool get_forceRenderingOff(Renderer renderer) { return !renderer.enabled; }
-        public static void set_forceRenderingOff(Renderer renderer, bool value) { renderer.enabled = !value; }
+        // forceRenderingOff (2019.3): 2018.2 has to disable the renderer, so remember its enabled state
+        // before suppressing it. Clearing the flag alone must not enable a renderer the game left disabled.
+        sealed class Suppressed
+        {
+            internal bool off, wasEnabled;
+        }
+
+        static readonly ConditionalWeakTable<Renderer, Suppressed> suppressed = new ConditionalWeakTable<Renderer, Suppressed>();
+
+        public static bool get_forceRenderingOff(Renderer renderer)
+        {
+            Suppressed state;
+            return suppressed.TryGetValue(renderer, out state) && state.off;
+        }
+
+        public static void set_forceRenderingOff(Renderer renderer, bool value)
+        {
+            Suppressed state;
+            if (value)
+            {
+                if (!suppressed.TryGetValue(renderer, out state)) suppressed.Add(renderer, state = new Suppressed());
+                if (!state.off) state.wasEnabled = renderer.enabled;
+                state.off = true;
+                renderer.enabled = false;
+            }
+            else if (suppressed.TryGetValue(renderer, out state) && state.off)
+            {
+                renderer.enabled = state.wasEnabled;
+                state.off = false;
+            }
+        }
         public static Bounds get_localBounds(Renderer renderer) { return renderer.bounds; }
         public static void set_bounds(Renderer renderer, Bounds value) { }
         public static void set_localBounds(Renderer renderer, Bounds value) { }
@@ -442,23 +469,29 @@ namespace RubCompat
     {
         static ParticleSystem.Particle[] scratch = new ParticleSystem.Particle[0];
 
-        // GetParticles(particles, size) (2019.2): 2018.2 fills the whole array.
+        // GetParticles(particles, size, offset) (2019.2): 2018.2 fills the whole array. Reuse the
+        // scratch space across systems and copy only the requested range.
         public static int GetParticles(ParticleSystem system, ParticleSystem.Particle[] particles, int size)
         {
-            if (size >= particles.Length) return system.GetParticles(particles);
-            if (scratch.Length != size) scratch = new ParticleSystem.Particle[size];
-            int count = system.GetParticles(scratch);
-            Array.Copy(scratch, particles, count);
-            return count;
+            return GetParticles(system, particles, size, 0);
         }
 
         public static int GetParticles(ParticleSystem system, ParticleSystem.Particle[] particles, int size, int offset)
         {
-            if (offset == 0) return GetParticles(system, particles, size);
-            var all = new ParticleSystem.Particle[system.particleCount];
-            int count = system.GetParticles(all);
-            int taken = Math.Max(0, Math.Min(size, count - offset));
-            Array.Copy(all, offset, particles, 0, taken);
+            if (size < -1) throw new ArgumentOutOfRangeException("size");
+            if (offset < 0) throw new ArgumentOutOfRangeException("offset");
+            int capacity = size == -1 ? particles.Length : Math.Min(size, particles.Length);
+            if (offset == 0 && capacity == particles.Length) return system.GetParticles(particles);
+
+            int count = system.particleCount;
+            if (capacity == 0 || offset >= count) return 0;
+            if (offset == 0 && count <= capacity) return system.GetParticles(particles);
+
+            int needed = offset + Math.Min(capacity, count - offset);
+            if (scratch.Length < needed) scratch = new ParticleSystem.Particle[Mathf.NextPowerOfTwo(needed)];
+            int taken = Math.Min(capacity, system.GetParticles(scratch) - offset);
+            if (taken <= 0) return 0;
+            Array.Copy(scratch, offset, particles, 0, taken);
             return taken;
         }
     }
