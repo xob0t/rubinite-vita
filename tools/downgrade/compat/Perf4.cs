@@ -77,9 +77,13 @@ using UnityEngine.SceneManagement;
 //                            is still active in the hierarchy the answer is the same without the walk; otherwise it walks
 //                            again (rewriter CachedCanvasGraphic). Same result every frame.
 //   -rub-cine-late on|off    The game's CinemachineBrains use SmartUpdate: besides LateUpdate they update after every physics
-//                            step (AfterPhysics, 0.6 ms a frame in Ghost's fight on the console). With on, every 2 s the
-//                            brains in memory get m_UpdateMethod LateUpdate (once a frame), the game's value back when off.
+//                            step (AfterPhysics, 0.6 ms a frame in Ghost's fight on the console). With on, 1 s and 5 s after
+//                            each scene load the brains in memory get m_UpdateMethod LateUpdate (once a frame), the game's
+//                            value back when off.
 //                            The player's body interpolates; with the auto step a body moves about once a frame anyway.
+//   -rub-anim-half on|off    Cosmetic Animators (HUD and focus icons, decoration; not the player's, an enemy's, one with a
+//                            Collider2D below it or one a Timeline drives) at half rate by hand, and world ones not updated
+//                            while off screen (class AnimDiet below). A visual cut: the user accepts those (2026-11-22).
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
 //   -rub-focus-throttle on|off  (on on the PS Vita) SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
@@ -115,6 +119,7 @@ namespace RubCompat
         internal static bool focusLite;
         internal static bool canvasCache;
         internal static bool cineLate, cineManaged;
+        static bool animDietInstalled;
         static string fpsMode = "game";
         static int fpsSets;
         internal static bool uiSplit;
@@ -142,6 +147,18 @@ namespace RubCompat
             canvasCache = RubFlags.Value(args, "-rub-canvas-cache", "off", "off") == "on";
             cineLate = RubFlags.Value(args, "-rub-cine-late", "off", "off") == "on";
             cineManaged = cineLate;
+            AnimDiet.on = RubFlags.Value(args, "-rub-anim-half", "off", "off") == "on";
+            if (AnimDiet.on)
+            {
+                animDietInstalled = true;
+                AnimDiet.Install();
+            }
+            SceneManager.sceneLoaded += (scene, mode) =>
+            {
+                if (!cineManaged) return;
+                nextCine = Time.realtimeSinceStartup + 1f;
+                cineSecond = Time.realtimeSinceStartup + 5f;
+            };
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -161,12 +178,12 @@ namespace RubCompat
             if (jobs > 0) Jobs(jobs);
             Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") +
                       ", pool spread " + (poolBudgetMs > 0f ? poolBudgetMs.ToString("F0", Inv) + " ms" : "off") +
-                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", focus lite " + (focusLite ? "on" : "off") + ", canvas cache " + (canvasCache ? "on" : "off") + ", cinemachine late " + (cineLate ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", focus lite " + (focusLite ? "on" : "off") + ", canvas cache " + (canvasCache ? "on" : "off") + ", cinemachine late " + (cineLate ? "on" : "off") + ", anim half " + (AnimDiet.on ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
             if (fpsMode != "game") HoldFrameRate();
-            if (!prune && !noInterp && fpsMode == "game" && poolBudgetMs <= 0f && !cineManaged && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
+            if (!prune && !noInterp && fpsMode == "game" && poolBudgetMs <= 0f && !cineManaged && !AnimDiet.on && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
             if (uiEvery > 0f) nextUi = uiEvery;
             if (physicsEvery > 0f) nextPhysics = physicsEvery;
             if (animEvery > 0f) nextAnim = animEvery;
@@ -266,6 +283,17 @@ namespace RubCompat
                 case "canvas-cache":
                     canvasCache = on;
                     return true;
+                case "anim-half":
+                    if (on && !animDietInstalled)
+                    {
+                        animDietInstalled = true;
+                        AnimDiet.Install();
+                        Application.onBeforeRender -= Tick;
+                        Application.onBeforeRender += Tick;
+                    }
+                    if (!on && AnimDiet.on) AnimDiet.Release();
+                    AnimDiet.on = on;
+                    return true;
                 case "cine-late":
                     cineLate = on;
                     if (!cineManaged)
@@ -302,6 +330,8 @@ namespace RubCompat
                     return canvasCache ? "on" : "off";
                 case "cine-late":
                     return cineLate ? "on" : "off";
+                case "anim-half":
+                    return AnimDiet.on ? "on" : "off";
                 case "hazard-every":
                     return hazardEvery.ToString(Inv);
             }
@@ -485,7 +515,7 @@ namespace RubCompat
         static FieldInfo brainMethod;
         static System.Type brainType;
         static bool brainLooked;
-        static float nextCine;
+        static float nextCine, cineSecond;
         static readonly Dictionary<int, object> brainOriginal = new Dictionary<int, object>();
 
         static void CineApply()
@@ -515,9 +545,14 @@ namespace RubCompat
 
         static void Tick()
         {
-            if (cineManaged && Time.realtimeSinceStartup >= nextCine)
+            if (AnimDiet.on) AnimDiet.Tick();
+            // 1 s and 5 s after each scene load only: Object.FindObjectsOfType walks every object (34,864 in PlagueRoot), and
+            // every 2 s it cost 1-8 ms a frame on average (perf4-30-all-v13's PostLateUpdate.PlayerSendFrameStarted, where
+            // Application.onBeforeRender runs)
+            if (cineManaged && nextCine > 0f && Time.realtimeSinceStartup >= nextCine)
             {
-                nextCine = Time.realtimeSinceStartup + 2f;
+                nextCine = cineSecond;
+                cineSecond = 0f;
                 CineApply();
             }
             if (poolBudgetMs > 0f) PoolTick();
@@ -1242,6 +1277,175 @@ namespace RubCompat
                 }
                 if (cam.enabled != due) cam.enabled = due;
             }
+        }
+    }
+
+    // -rub-anim-half on|off (Perf4): cosmetic Animators at half rate, and world ones not updated while off screen.
+    // Cosmetic: under a Canvas with no Collider2D below it (HUD, focus icons), or in the world with no Collider2D below it,
+    // not part of the player (PlayerCore) or an enemy (EnemyCoreBase) and not bound to a Timeline. Left alone: Animators
+    // that are off already (the game's own throttles) or carry a Switch half-rate/idle-sleep component. A taken Animator is
+    // turned off (its state kept) and updated by hand on every other frame with the two frames' time, as the game's Switch
+    // build did (SwitchAnimatorHalfRate); a world one whose renderers are all off screen isn't updated (its time is kept, at
+    // most 0.25 s). Its animation events still fire, up to a frame late. Looked for 2 s and 6 s after each scene load and
+    // every 15 s (FindObjectsOfType<Animator> walks a native type's list only).
+    static class AnimDiet
+    {
+        internal static bool on;
+        sealed class Taken
+        {
+            internal Animator animator;
+            internal Renderer[] renderers;
+            internal bool ui;
+            internal float time;
+            internal int slot;
+        }
+
+        static readonly List<Taken> taken = new List<Taken>();
+        static readonly Dictionary<int, bool> classified = new Dictionary<int, bool>();  // id -> taken
+        static readonly HashSet<int> timelineBound = new HashSet<int>();
+        static float nextScan = float.MaxValue, scanSecond;
+        static int slots, keptGameplay, keptCollider, keptTimeline, keptOther;
+        static readonly List<Component> parts = new List<Component>();
+
+        internal static void Install()
+        {
+            SceneManager.sceneLoaded += (scene, mode) =>
+            {
+                float now = Time.realtimeSinceStartup;
+                nextScan = now + 2f;
+                scanSecond = now + 6f;
+            };
+            nextScan = Time.realtimeSinceStartup + 2f;
+        }
+
+        static bool IsGameplay(Transform t)
+        {
+            for (; t != null; t = t.parent)
+            {
+                t.GetComponents(parts);
+                foreach (Component c in parts)
+                {
+                    if (c == null) continue;
+                    for (System.Type ty = c.GetType(); ty != null && ty != typeof(MonoBehaviour); ty = ty.BaseType)
+                        if (ty.Name == "EnemyCoreBase" || ty.Name == "PlayerCore")
+                        {
+                            parts.Clear();
+                            return true;
+                        }
+                }
+            }
+            parts.Clear();
+            return false;
+        }
+
+        static void FindTimelineBound()
+        {
+            timelineBound.Clear();
+            foreach (UnityEngine.Playables.PlayableDirector d in Object.FindObjectsOfType<UnityEngine.Playables.PlayableDirector>())
+            {
+                if (d == null || d.playableAsset == null) continue;
+                foreach (UnityEngine.Playables.PlayableBinding b in d.playableAsset.outputs)
+                {
+                    Object bound = b.sourceObject != null ? d.GetGenericBinding(b.sourceObject) : null;
+                    var a = bound as Animator;
+                    var go = bound as GameObject;
+                    if (a == null && go != null) a = go.GetComponent<Animator>();
+                    if (a != null) timelineBound.Add(a.GetInstanceID());
+                }
+            }
+        }
+
+        static void Scan()
+        {
+            FindTimelineBound();
+            int added = 0;
+            foreach (Animator a in Object.FindObjectsOfType<Animator>())
+            {
+                int id = a.GetInstanceID();
+                if (classified.ContainsKey(id)) continue;
+                if (!a.enabled) continue;  // off already: the game's own throttles; looked at again next scan
+                bool take = false;
+                bool ui = a.GetComponentInParent<Canvas>() != null;
+                if (a.runtimeAnimatorController == null || a.updateMode == AnimatorUpdateMode.AnimatePhysics) keptOther++;
+                else if (a.GetComponentInChildren<Collider2D>(true) != null) keptCollider++;
+                else if (timelineBound.Contains(id)) keptTimeline++;
+                else if (!ui && IsGameplay(a.transform)) keptGameplay++;
+                else if (HasSwitchComponent(a.gameObject)) keptOther++;
+                else take = true;
+                classified[id] = take;
+                if (!take) continue;
+                a.keepAnimatorControllerStateOnDisable = true;
+                a.enabled = false;
+                taken.Add(new Taken { animator = a, renderers = ui ? null : a.GetComponentsInChildren<Renderer>(true), ui = ui, slot = slots++ & 1 });
+                added++;
+            }
+            if (added > 0)
+                Debug.Log("RUB_PERF4 anim half: " + added + " more taken, " + taken.Count + " in all; kept: gameplay " + keptGameplay + ", colliders " + keptCollider +
+                          ", timeline " + keptTimeline + ", other " + keptOther);
+        }
+
+        static bool HasSwitchComponent(GameObject go)
+        {
+            go.GetComponents(parts);
+            bool has = false;
+            foreach (Component c in parts)
+                if (c != null && (c.GetType().Name == "SwitchAnimatorHalfRate" || c.GetType().Name == "SwitchAnimatorIdleSleep" || c.GetType().Name == "SwitchFocusBarThrottle"))
+                    has = true;
+            parts.Clear();
+            return has;
+        }
+
+        internal static void Release()
+        {
+            foreach (Taken t in taken)
+                if (t.animator != null) t.animator.enabled = true;
+            taken.Clear();
+            classified.Clear();
+        }
+
+        internal static void Tick()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now >= nextScan)
+            {
+                nextScan = scanSecond > now ? scanSecond : now + 15f;
+                scanSecond = 0f;
+                Scan();
+            }
+            int parity = Time.frameCount & 1;
+            for (int i = taken.Count - 1; i >= 0; i--)
+            {
+                Taken t = taken[i];
+                Animator a = t.animator;
+                if (a == null)
+                {
+                    taken.RemoveAt(i);
+                    continue;
+                }
+                if (a.enabled) a.enabled = false;  // the game turned it on again
+                if (!a.gameObject.activeInHierarchy)
+                {
+                    t.time = 0f;
+                    continue;
+                }
+                t.time += a.updateMode == AnimatorUpdateMode.UnscaledTime ? Time.unscaledDeltaTime : Time.deltaTime;
+                if (t.slot != parity) continue;
+                if (!t.ui && !Visible(t.renderers))
+                {
+                    if (t.time > 0.25f) t.time = 0.25f;
+                    continue;
+                }
+                a.Update(t.time);
+                t.time = 0f;
+            }
+        }
+
+        static bool Visible(Renderer[] renderers)
+        {
+            if (renderers == null || renderers.Length == 0) return true;
+            foreach (Renderer r in renderers)
+                if (r != null && r.enabled && r.isVisible) return true;
+            return false;
         }
     }
 }

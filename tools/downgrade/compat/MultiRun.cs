@@ -198,6 +198,8 @@ namespace RubCompat
                 v => Perf4.AbSet("canvas-cache", v), () => Perf4.AbRead("canvas-cache")),
             Switch_("cine-late", "CinemachineBrain once a frame in LateUpdate, not also after every physics step: on/off (perf4's -rub-cine-late)",
                 v => Perf4.AbSet("cine-late", v), () => Perf4.AbRead("cine-late")),
+            Switch_("anim-half", "cosmetic Animators at half rate, world ones not while off screen: on/off (perf4's -rub-anim-half)",
+                v => Perf4.AbSet("anim-half", v), () => Perf4.AbRead("anim-half")),
             Switch_("burn-idle", "no particle reads in the idle burning debuff: on/off (perf4's -rub-burn-idle)",
                 v => Perf4.AbSet("burn-idle", v), () => Perf4.AbRead("burn-idle")),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",
