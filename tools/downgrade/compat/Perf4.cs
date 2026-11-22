@@ -76,6 +76,10 @@ using UnityEngine.SceneManagement;
 //                            off while nothing in it is active. With on, the graphic it found is remembered: while that one
 //                            is still active in the hierarchy the answer is the same without the walk; otherwise it walks
 //                            again (rewriter CachedCanvasGraphic). Same result every frame.
+//   -rub-cine-late on|off    The game's CinemachineBrains use SmartUpdate: besides LateUpdate they update after every physics
+//                            step (AfterPhysics, 0.6 ms a frame in Ghost's fight on the console). With on, every 2 s the
+//                            brains in memory get m_UpdateMethod LateUpdate (once a frame), the game's value back when off.
+//                            The player's body interpolates; with the auto step a body moves about once a frame anyway.
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
 //   -rub-focus-throttle on|off  (on on the PS Vita) SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
@@ -110,6 +114,7 @@ namespace RubCompat
         internal static int hazardEvery = 1;
         internal static bool focusLite;
         internal static bool canvasCache;
+        internal static bool cineLate, cineManaged;
         static string fpsMode = "game";
         static int fpsSets;
         internal static bool uiSplit;
@@ -135,6 +140,8 @@ namespace RubCompat
             hazardEvery = Mathf.Max(1, RubFlags.Int(args, "-rub-hazard-every", 1));
             focusLite = RubFlags.Value(args, "-rub-focus-lite", "off", "off") == "on";
             canvasCache = RubFlags.Value(args, "-rub-canvas-cache", "off", "off") == "on";
+            cineLate = RubFlags.Value(args, "-rub-cine-late", "off", "off") == "on";
+            cineManaged = cineLate;
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -154,12 +161,12 @@ namespace RubCompat
             if (jobs > 0) Jobs(jobs);
             Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") +
                       ", pool spread " + (poolBudgetMs > 0f ? poolBudgetMs.ToString("F0", Inv) + " ms" : "off") +
-                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", focus lite " + (focusLite ? "on" : "off") + ", canvas cache " + (canvasCache ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", focus lite " + (focusLite ? "on" : "off") + ", canvas cache " + (canvasCache ? "on" : "off") + ", cinemachine late " + (cineLate ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
             if (fpsMode != "game") HoldFrameRate();
-            if (!prune && !noInterp && fpsMode == "game" && poolBudgetMs <= 0f && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
+            if (!prune && !noInterp && fpsMode == "game" && poolBudgetMs <= 0f && !cineManaged && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
             if (uiEvery > 0f) nextUi = uiEvery;
             if (physicsEvery > 0f) nextPhysics = physicsEvery;
             if (animEvery > 0f) nextAnim = animEvery;
@@ -259,6 +266,16 @@ namespace RubCompat
                 case "canvas-cache":
                     canvasCache = on;
                     return true;
+                case "cine-late":
+                    cineLate = on;
+                    if (!cineManaged)
+                    {
+                        cineManaged = true;
+                        Application.onBeforeRender -= Tick;  // registered once, whatever Install did
+                        Application.onBeforeRender += Tick;
+                    }
+                    CineApply();
+                    return true;
             }
             return false;
         }
@@ -283,6 +300,8 @@ namespace RubCompat
                     return focusLite ? "on" : "off";
                 case "canvas-cache":
                     return canvasCache ? "on" : "off";
+                case "cine-late":
+                    return cineLate ? "on" : "off";
                 case "hazard-every":
                     return hazardEvery.ToString(Inv);
             }
@@ -462,8 +481,45 @@ namespace RubCompat
                           (Time.realtimeSinceStartup - poolStart).ToString("F1", Inv) + " s");
         }
 
+        // ---- -rub-cine-late ----
+        static FieldInfo brainMethod;
+        static System.Type brainType;
+        static bool brainLooked;
+        static float nextCine;
+        static readonly Dictionary<int, object> brainOriginal = new Dictionary<int, object>();
+
+        static void CineApply()
+        {
+            if (!brainLooked)
+            {
+                brainLooked = true;
+                brainType = FindType("Cinemachine.CinemachineBrain");
+                brainMethod = brainType == null ? null : brainType.GetField("m_UpdateMethod", BindingFlags.Instance | BindingFlags.Public);
+                if (brainMethod == null) Debug.Log("RUB_PERF4 cinemachine late: no CinemachineBrain.m_UpdateMethod");
+            }
+            if (brainMethod == null) return;
+            object late = System.Enum.ToObject(brainMethod.FieldType, 1);  // UpdateMethod.LateUpdate
+            int changed = 0;
+            foreach (Object o in Object.FindObjectsOfType(brainType))
+            {
+                int id = o.GetInstanceID();
+                object current = brainMethod.GetValue(o);
+                if (!brainOriginal.ContainsKey(id)) brainOriginal[id] = current;
+                object want = cineLate ? late : brainOriginal[id];
+                if (current.Equals(want)) continue;
+                brainMethod.SetValue(o, want);
+                changed++;
+            }
+            if (changed > 0) Debug.Log("RUB_PERF4 cinemachine " + (cineLate ? "late" : "game") + ": " + changed + " brains");
+        }
+
         static void Tick()
         {
+            if (cineManaged && Time.realtimeSinceStartup >= nextCine)
+            {
+                nextCine = Time.realtimeSinceStartup + 2f;
+                CineApply();
+            }
             if (poolBudgetMs > 0f) PoolTick();
             if (fpsMode != "game") HoldFrameRate();
             float now = Time.realtimeSinceStartup;
