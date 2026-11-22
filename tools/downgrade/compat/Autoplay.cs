@@ -448,7 +448,6 @@ namespace RubCompat
                 nextExploreLog = 0f;
                 warped.Clear();
                 plotWaitLogged = false;
-                standInsOn.Clear();
                 tutorial = null;
                 nextTutorialScan = 0f;
                 tutorialEnded = tutorialEndLogged = false;
@@ -977,38 +976,55 @@ namespace RubCompat
         float skipCycleStart = -1f, nextMenuClose;
         bool skipGaveUp, plotWaitLogged;
 
-        // autoplay (3): a playing director owns a cutscene stand-in (IDummyPlayer: DummyPlayer) that hasn't come on yet in
-        // this cutscene. Waits 6 s at most per cutscene (a stand-in some branch never turns on).
-        static Type dummyType;
-        readonly List<int> standInsOn = new List<int>();
-        float standInWaitFrom = -1f;
-        bool standInLogged;
+        // autoplay (3): a playing director owns a cutscene stand-in (IDummyPlayer: DummyPlayer), on or off. 40 s at most
+        // per cutscene, then the skip anyway.
+        float standInWaitFrom = -1f, nextStandInCheck;
+        bool standInLogged, standInWas, skipStartLogged;
+
+        // the playing directors, their time, and their stand-ins (on/off)
+        string Directors()
+        {
+            var line = new StringBuilder("directors:");
+            foreach (var director in FindObjectsOfType<UnityEngine.Playables.PlayableDirector>())
+            {
+                if (director.state != UnityEngine.Playables.PlayState.Playing) continue;
+                line.Append(' ').Append(director.name.Replace(' ', '_')).Append('@').Append(director.time.ToString("F2"));
+                foreach (MonoBehaviour c in director.GetComponentsInChildren<MonoBehaviour>(true))
+                    if (c != null && IsStandIn(c.GetType())) line.Append(c.gameObject.activeInHierarchy ? "+" : "-").Append(c.name.Replace(' ', '_'));
+            }
+            return line.ToString();
+        }
+
+        static bool IsStandIn(Type type)
+        {
+            for (; type != null && type != typeof(MonoBehaviour); type = type.BaseType)
+                if (type.Name == "IDummyPlayer") return true;
+            return false;
+        }
 
         bool StandInPending()
         {
-            if (dummyType == null) dummyType = FindType("IDummyPlayer") ?? typeof(Autoplay);
-            if (dummyType == typeof(Autoplay)) return false;
             if (standInWaitFrom < 0f) standInWaitFrom = now;
-            if (now - standInWaitFrom > 6f) return false;
+            if (now - standInWaitFrom > 40f) return false;
+            if (now < nextStandInCheck) return standInWas;
+            nextStandInCheck = now + 0.1f;
             string pending = null;
             foreach (var director in FindObjectsOfType<UnityEngine.Playables.PlayableDirector>())
             {
                 if (director.state != UnityEngine.Playables.PlayState.Playing) continue;
-                foreach (Component c in director.GetComponentsInChildren(dummyType, true))
+                foreach (MonoBehaviour c in director.GetComponentsInChildren<MonoBehaviour>(true))
                 {
-                    if (c.gameObject.activeInHierarchy)
-                    {
-                        if (!standInsOn.Contains(c.GetInstanceID())) standInsOn.Add(c.GetInstanceID());
-                    }
-                    else if (!standInsOn.Contains(c.GetInstanceID()) && pending == null) pending = director.name + "/" + c.name + " t=" + director.time.ToString("F2");
+                    if (c == null || !IsStandIn(c.GetType())) continue;
+                    if (pending == null) pending = director.name + "/" + c.name + (c.gameObject.activeInHierarchy ? " (on)" : " (off)") + " t=" + director.time.ToString("F2");
                 }
             }
             if (pending != null && !standInLogged)
             {
                 standInLogged = true;
-                Debug.Log("RUB_AUTOPLAY cutscene skip waits for the stand-in " + pending + " at " + T() + " scene=" + sceneName);
+                Debug.Log("RUB_AUTOPLAY cutscene skip off: a stand-in moves her, " + pending + " at " + T() + " scene=" + sceneName);
             }
-            return pending != null;
+            standInWas = pending != null;
+            return standInWas;
         }
         int skips;
 
@@ -1043,15 +1059,21 @@ namespace RubCompat
                     plotWaitLogged = true;
                     return;
                 }
-                // ... nor before the stand-in is on at all: a skip before its ActivationTrack clip starts (Master's appear
-                // cutscene: 3.17 s in) jumps past it, so nothing ever moves her into the arena and BattleWallCollider
-                // shuts her out. Skipped inside the clip, SkipCheck goes to the clip's end, where OnDisable places her.
+                // ... nor a cutscene that moves her with a stand-in at all: it plays out. Skipped, she ended outside the
+                // arena in both such fights (Vita3K, 33f6bfc): Master's appear cutscene (skipped 1.4 s in, before its
+                // stand-in's ActivationTrack clip at 3.17 s) left her at the foot of the stairs behind BattleWallCollider;
+                // PlagueRoot's opening (skipped after the plot walk, the stand-in on) left her off the central platform.
                 if (StandInPending())
                 {
                     skipCycleStart = -1f;
                     return;
                 }
-                if (skipCycleStart < 0f) skipCycleStart = now;
+                if (skipCycleStart < 0f)
+                {
+                    skipCycleStart = now;
+                    if (!skipStartLogged) Debug.Log("RUB_AUTOPLAY cutscene skip starts at " + T() + " " + Directors() + " scene=" + sceneName);
+                    skipStartLogged = true;
+                }
                 // a cutscene the skip doesn't end in 8 s (Cult's PritestAppearOpeningCutScene ran 112 s under it,
                 // 24 s without): plain presses for the rest of it
                 if (now - skipCycleStart > 8f)
@@ -1062,13 +1084,18 @@ namespace RubCompat
                 }
                 float t = Mathf.Repeat(now - skipCycleStart, 1.6f);
                 if (t < 1.3f) hold[Start] = true;
-                else if (t - 1.3f < Time.unscaledDeltaTime * 1.5f) skips++;
+                else if (t - 1.3f < Time.unscaledDeltaTime * 1.5f)
+                {
+                    skips++;
+                    if (skips <= 40) Debug.Log("RUB_AUTOPLAY cutscene skip released at " + T() + " " + Directors() + " pending=" + standInWas + " scene=" + sceneName);
+                }
                 return;
             }
             skipCycleStart = -1f;
             skipGaveUp = false;
             standInWaitFrom = -1f;
-            standInLogged = false;
+            standInLogged = standInWas = skipStartLogged = false;
+            nextStandInCheck = 0f;
             if (player == null || now < nextMenuClose) return;
             if (menu != null && menu.GetType().Name == "Option")  // the pause menu (MenuCore opens it on a Start press outside cutscenes)
             {
