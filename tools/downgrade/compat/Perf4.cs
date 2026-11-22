@@ -58,6 +58,14 @@ using UnityEngine.SceneManagement;
 //                            budget, Init makes one object per pool (rewriter SpreadPoolInit) and the rest are made in the
 //                            next frames, at most <ms> of each frame, into the same queues; a spawn that finds its queue
 //                            empty meanwhile instantiates on the spot, as the game already does. 0/off: the game's.
+//   -rub-no-keyboard on|off  InControl's keyboard: each KeyMapping.IsPressed is an Input.GetKey or two, asked by every keyboard
+//                            binding of the game's 105 actions (6 action sets) every frame (console RUB_PROF under the bot:
+//                            InControlManager.Update ~1 ms + PlayerActionSet.Update ~0.7 ms in every scene). The PS Vita has no
+//                            keyboard (its pad is the port's own device, rewriter VitaPadDevice): with on, IsPressed is false
+//                            without asking Input (rewriter NoKeyboardReads). Input.anyKey is left alone.
+//   -rub-hazard-every n      The static hazards' ColliderTrigger (driven by a CombustionTrigger or a NestlingLava: Nestling's 90,
+//                            4.0 ms a frame on the console) run their Collider2D.Overlap on every nth frame, staggered; burning
+//                            builds up over time anyway. Attack triggers keep every frame (rewriter ThrottleHazardTriggers).
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
 //   -rub-focus-throttle on|off  (on on the PS Vita) SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
@@ -88,6 +96,8 @@ namespace RubCompat
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static bool installed, prune, noInterp, burnIdle;
         static float poolBudgetMs;
+        internal static bool noKeyboard;
+        internal static int hazardEvery = 1;
         static string fpsMode = "game";
         static int fpsSets;
         internal static bool uiSplit;
@@ -109,6 +119,8 @@ namespace RubCompat
             noInterp = RubFlags.Value(args, "-rub-physics-interp", "game", "game") == "off";
             burnIdle = RubFlags.Value(args, "-rub-burn-idle", "off", "off") == "on";
             poolBudgetMs = RubFlags.Number(args, "-rub-pool-spread", 0f);
+            noKeyboard = RubFlags.Value(args, "-rub-no-keyboard", "off", "off") == "on";
+            hazardEvery = Mathf.Max(1, RubFlags.Int(args, "-rub-hazard-every", 1));
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -127,7 +139,8 @@ namespace RubCompat
             int jobs = RubFlags.Int(args, "-rub-physics-mt-jobs", 0);
             if (jobs > 0) Jobs(jobs);
             Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") +
-                      ", pool spread " + (poolBudgetMs > 0f ? poolBudgetMs.ToString("F0", Inv) + " ms" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+                      ", pool spread " + (poolBudgetMs > 0f ? poolBudgetMs.ToString("F0", Inv) + " ms" : "off") +
+                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
@@ -196,6 +209,13 @@ namespace RubCompat
         public static bool AbSet(string name, string value)
         {
             if (!installed) Install(ProbeFiles.Args);
+            int every;
+            if (name == "hazard-every")
+            {
+                if (!int.TryParse(value, NumberStyles.Integer, Inv, out every) || every < 1 || every > 8) return false;
+                hazardEvery = every;
+                return true;
+            }
             if (value != "on" && value != "off") return false;
             bool on = value == "on";
             PropertyInfo p;
@@ -216,6 +236,9 @@ namespace RubCompat
                 case "burn-idle":
                     burnIdle = on;
                     return true;
+                case "no-keyboard":
+                    noKeyboard = on;
+                    return true;
             }
             return false;
         }
@@ -234,6 +257,10 @@ namespace RubCompat
                     return p != null && (bool)p.GetValue(null, null) && SwitchCuts.idleSleep ? "on" : "off";
                 case "burn-idle":
                     return burnIdle ? "on" : "off";
+                case "no-keyboard":
+                    return noKeyboard ? "on" : "off";
+                case "hazard-every":
+                    return hazardEvery.ToString(Inv);
             }
             return "?";
         }
@@ -264,6 +291,50 @@ namespace RubCompat
             Application.targetFrameRate = target;
             if (fpsSets++ < 20)
                 Debug.Log("RUB_PERF4 fps " + fpsMode + ": vSyncCount " + was + " -> " + QualitySettings.vSyncCount + ", targetFrameRate " + wasTarget + " -> " + Application.targetFrameRate);
+        }
+
+        // ---- -rub-no-keyboard (rewriter NoKeyboardReads): true = InControl's KeyMapping.IsPressed returns false at once ----
+        public static bool NoKeyboard()
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            return noKeyboard;
+        }
+
+        // ---- -rub-hazard-every (rewriter ThrottleHazardTriggers): true = this ColliderTrigger skips its Overlap this frame ----
+        static readonly Dictionary<int, int> hazardSlot = new Dictionary<int, int>();  // instance id -> slot, -1 = not a hazard
+        static readonly List<MonoBehaviour> owners = new List<MonoBehaviour>();
+        static int hazardCount;
+
+        public static bool SkipTrigger(MonoBehaviour trigger)
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            if (hazardEvery <= 1) return false;
+            int id = trigger.GetInstanceID(), slot;
+            if (!hazardSlot.TryGetValue(id, out slot))
+            {
+                slot = IsHazard(trigger) ? hazardCount++ % hazardEvery : -1;
+                hazardSlot[id] = slot;
+            }
+            return slot >= 0 && (Time.frameCount + slot) % hazardEvery != 0;
+        }
+
+        // a ColliderTrigger that a CombustionTrigger or NestlingLava on its object or a parent drives
+        static bool IsHazard(MonoBehaviour trigger)
+        {
+            trigger.GetComponentsInParent(true, owners);
+            bool hazard = false;
+            foreach (MonoBehaviour b in owners)
+            {
+                if (b == null) continue;
+                string n = b.GetType().Name;
+                if (n == "CombustionTrigger" || n == "NestlingLava")
+                {
+                    hazard = true;
+                    break;
+                }
+            }
+            owners.Clear();
+            return hazard;
         }
 
         // ---- -rub-pool-spread (rewriter SpreadPoolInit) ----

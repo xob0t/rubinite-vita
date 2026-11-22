@@ -238,6 +238,43 @@ partial class DowngradeAssemblies
         return n;
     }
 
+    // InControl's UnityKeyboardProvider.KeyMapping.IsPressed starts with "if (RubCompat.Perf4.NoKeyboard()) return false;"
+    // (-rub-no-keyboard: the PS Vita has no keyboard; every keyboard binding asks Input.GetKey each frame).
+    static int NoKeyboardReads(ModuleDefinition module)
+    {
+        TypeDefinition provider = module.GetType("InControl.UnityKeyboardProvider");
+        if (provider == null) return 0;
+        Count("type InControl.UnityKeyboardProvider", 1);
+        TypeDefinition mapping = provider.NestedTypes.FirstOrDefault(t => t.Name == "KeyMapping");
+        MethodDefinition get = mapping == null ? null : mapping.Methods.FirstOrDefault(m => m.Name == "get_IsPressed" && m.HasBody);
+        if (get == null) return 0;
+        Instruction first = get.Body.Instructions[0];
+        Prepend(get,
+            Instruction.Create(OpCodes.Call, CompatMethod(module, "Perf4", "NoKeyboard")),
+            Instruction.Create(OpCodes.Brfalse, first),
+            Instruction.Create(OpCodes.Ldc_I4_0),
+            Instruction.Create(OpCodes.Ret));
+        return 1;
+    }
+
+    // ColliderTrigger.Update starts with "if (RubCompat.Perf4.SkipTrigger(this)) return;" (-rub-hazard-every n: the static
+    // hazards' triggers check every nth frame).
+    static int ThrottleHazardTriggers(ModuleDefinition module)
+    {
+        TypeDefinition trigger = module.GetType("ColliderTrigger");
+        if (trigger == null) return 0;
+        Count("type ColliderTrigger", 1);
+        MethodDefinition update = trigger.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        if (update == null) return 0;
+        Instruction first = update.Body.Instructions[0];
+        Prepend(update,
+            Instruction.Create(OpCodes.Ldarg_0),
+            Instruction.Create(OpCodes.Call, CompatMethod(module, "Perf4", "SkipTrigger")),
+            Instruction.Create(OpCodes.Brfalse, first),
+            Instruction.Create(OpCodes.Ret));
+        return 1;
+    }
+
     // a generic method the module already calls somewhere (its GenericInstanceMethod), by declaring type and name
     static MethodReference FindCalledGeneric(ModuleDefinition module, string declaringType, string name)
     {
