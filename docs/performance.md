@@ -1098,6 +1098,17 @@ Scans run 1, 3, 6 and 12 s after a scene loads (inactive objects too: the pools 
 - One camera: in Beast, EyesTree, Nestling and PlagueRoot (Vita3K RUBI00015, the bot fighting, `-rub-ab low=off/one-camera every 30`) the census shows the Main Camera alone in set B; the boss bar, the player bar, the FocusItem rings and the knife count draw. Nestling loses its darkness outside the candles; Beast and EyesTree change little. Shots: work/perf6/shots/one-<fight>-seg<n>-<A|B>.png.
 - Vita3K's frame (software GPU, not comparable with the console): Beast 198 -> 90 ms, Nestling 260 -> 119, EyesTree 338 -> 216, PlagueRoot unchanged.
 - The whole preset on Windows (Beast, `low=off/on`): the main camera's renderers 191 -> 100, its materials 93 -> 6; 954 particle systems cut (most of them pooled), the picture the same but the grass.
+- The whole preset on Vita3K (51b3a6a data, `low=off/on every 30`, A then B means): Beast 171 -> 74 ms, Nestling 183 -> 76, EyesTree 246 -> 114. Shots: work/perf6/shots/low-<fight>-seg<n>-<A|B>.png. Beast loses its vignette-like darkness and grass, Nestling its darkness and the candle glows (the flames stay), EyesTree its grass.
+- A white rectangle with scraps of sprites over Nestling's angel (and white blocks by PlagueRoot's body) shows on Vita3K with the preset off as well (work/perf6/shots/base-nest-seg3-B-1.png, `low=off/grass` in a level without grass): an existing bug, not the preset's.
+- Part names also take `_` for `-` (`low=off/one_camera`): the runner's A/B values allow no `-`.
+- `one-camera-flat` (Nestling, work/perf6/shots/flat-nest-*): the whole screen at half the level's darkness, no lit pools around the candles; it keeps the mood that plain one camera loses, for the LUT pass's cost.
+- Gates with `-rub-low on` (Vita3K, 51b3a6a data + the perf6 module): smoke.sh 5/5, `-r 2` 5/5, `-m fight` 7/7.
+
+### Console requests
+
+- work/console-queue/1700-perf6-one-camera.json (priority 1): each fight A B B A, `low=off/one_camera`; Nestling and Beast also `low=off/one_camera_flat`. Default vsync, so the frame shows the saving.
+- work/console-queue/1701-perf6-low-30.json (priority 2): each fight A B B A, `low=off/on` at `-rub-fps 30`: how close the preset gets each fight to p95 < 33 ms.
+- Both need wt/perf6 merged first: the runner reads the `low` switch's name from the main checkout's MultiRun.cs.
 
 ## What to try next, in order
 
