@@ -747,8 +747,8 @@ def sync_tree(source: Path, destination: Path, overlay: dict, excluded: set, kno
 
 
 def same_time(stat, other):
-    """Whether two walk() entries are files of one size and modification second (copy2 keeps both)."""
-    return other is not None and stat[0] == other[0] and stat[1] // 10**9 == other[1] // 10**9
+    """Whether two walk() entries have the same size and timestamp (copy2 keeps both)."""
+    return stat == other
 
 
 def copy_if_changed(source: Path, target: Path, known: dict | None = None, key: str = ''):
