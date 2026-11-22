@@ -203,6 +203,41 @@ partial class DowngradeAssemblies
         return n;
     }
 
+    // ObjectPooler.Init(string) builds every pool at once (275-739 objects a level): its loop bound pool.maximumCount goes
+    // through RubCompat.Perf4.PoolFirst and its poolDictionary.Add through Perf4.PoolAdd, which with -rub-pool-spread <ms>
+    // make one object a pool now and the rest in the next frames (compat/Perf4.cs).
+    static int SpreadPoolInit(ModuleDefinition module)
+    {
+        TypeDefinition pooler = module.GetType("ObjectPooler");
+        if (pooler == null) return 0;
+        Count("type ObjectPooler", 1);
+        MethodDefinition init = pooler.Methods.FirstOrDefault(m => m.Name == "Init" && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == "System.String");
+        if (init == null) return 0;
+        int n = 0;
+        var ins = init.Body.Instructions;
+        for (int i = 0; i < ins.Count; i++)
+        {
+            Instruction x = ins[i];
+            var field = x.Operand as FieldReference;
+            if (x.OpCode == OpCodes.Ldfld && field != null && field.Name == "maximumCount" && i + 1 < ins.Count &&
+                (ins[i + 1].OpCode == OpCodes.Blt || ins[i + 1].OpCode == OpCodes.Blt_S))
+            {
+                init.Body.GetILProcessor().InsertAfter(x, Instruction.Create(OpCodes.Call, CompatMethod(module, "Perf4", "PoolFirst")));
+                n++;
+                continue;
+            }
+            var called = x.Operand as MethodReference;
+            if ((x.OpCode == OpCodes.Callvirt || x.OpCode == OpCodes.Call) && called != null && called.Name == "Add" &&
+                called.DeclaringType.Name.StartsWith("Dictionary"))
+            {
+                x.OpCode = OpCodes.Call;
+                x.Operand = CompatMethod(module, "Perf4", "PoolAdd");
+                n++;
+            }
+        }
+        return n;
+    }
+
     // a generic method the module already calls somewhere (its GenericInstanceMethod), by declaring type and name
     static MethodReference FindCalledGeneric(ModuleDefinition module, string declaringType, string name)
     {

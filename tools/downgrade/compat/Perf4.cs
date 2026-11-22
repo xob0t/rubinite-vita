@@ -52,6 +52,12 @@ using UnityEngine.SceneManagement;
 //                            (RUB_PROF, bot fighting), and perf3 saw 186 ms there in Nestling's collapse, blocked time. With
 //                            on, while the particle's GameObject is inactive (the state Clear leaves it in) those two
 //                            read "not playing, no particles" without touching the system (rewriter RouteBurnParticles).
+//   -rub-pool-spread <ms>    ObjectPooler.Init builds every pool of the level at once as a fight scene starts (275-739 objects:
+//                            Beast 417, PlagueRoot 739, Ghost 626), one frame of seconds on the console (Beast: ~3.7 s
+//                            between its pool's load and 'ObjectPooler init', at the boss's appear cutscene). With a
+//                            budget, Init makes one object per pool (rewriter SpreadPoolInit) and the rest are made in the
+//                            next frames, at most <ms> of each frame, into the same queues; a spawn that finds its queue
+//                            empty meanwhile instantiates on the spot, as the game already does. 0/off: the game's.
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
 //   -rub-focus-throttle on|off  (on on the PS Vita) SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
@@ -81,6 +87,7 @@ namespace RubCompat
     {
         static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         static bool installed, prune, noInterp, burnIdle;
+        static float poolBudgetMs;
         static string fpsMode = "game";
         static int fpsSets;
         internal static bool uiSplit;
@@ -101,6 +108,7 @@ namespace RubCompat
             uiEvery = RubFlags.Number(args, "-rub-ui-dirty", 0f);
             noInterp = RubFlags.Value(args, "-rub-physics-interp", "game", "game") == "off";
             burnIdle = RubFlags.Value(args, "-rub-burn-idle", "off", "off") == "on";
+            poolBudgetMs = RubFlags.Number(args, "-rub-pool-spread", 0f);
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -118,12 +126,13 @@ namespace RubCompat
             }
             int jobs = RubFlags.Int(args, "-rub-physics-mt-jobs", 0);
             if (jobs > 0) Jobs(jobs);
-            Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+            Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") +
+                      ", pool spread " + (poolBudgetMs > 0f ? poolBudgetMs.ToString("F0", Inv) + " ms" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
             if (fpsMode != "game") HoldFrameRate();
-            if (!prune && !noInterp && fpsMode == "game" && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
+            if (!prune && !noInterp && fpsMode == "game" && poolBudgetMs <= 0f && physicsEvery <= 0f && animEvery <= 0f && !uiSplit && uiEvery <= 0f) return;
             if (uiEvery > 0f) nextUi = uiEvery;
             if (physicsEvery > 0f) nextPhysics = physicsEvery;
             if (animEvery > 0f) nextAnim = animEvery;
@@ -257,8 +266,74 @@ namespace RubCompat
                 Debug.Log("RUB_PERF4 fps " + fpsMode + ": vSyncCount " + was + " -> " + QualitySettings.vSyncCount + ", targetFrameRate " + wasTarget + " -> " + Application.targetFrameRate);
         }
 
+        // ---- -rub-pool-spread (rewriter SpreadPoolInit) ----
+
+        sealed class PoolJob
+        {
+            internal Dictionary<GameObject, Queue<GameObject>> pools;
+            internal GameObject prefab;
+            internal Queue<GameObject> queue;
+            internal Transform parent;
+            internal int rest;
+        }
+
+        static readonly List<PoolJob> poolJobs = new List<PoolJob>();
+        static int poolWanted, poolMade, poolFrames;
+        static float poolStart;
+
+        // ObjectPooler.Init's loop bound (pool.maximumCount): the count wanted, and how many Init makes now
+        public static int PoolFirst(int wanted)
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            poolWanted = wanted;
+            return poolBudgetMs > 0f && wanted > 1 ? 1 : wanted;
+        }
+
+        // ObjectPooler.Init's poolDictionary.Add(pool.prefab, queue): added, and the rest of the pool queued for the next frames
+        public static void PoolAdd(Dictionary<GameObject, Queue<GameObject>> pools, GameObject prefab, Queue<GameObject> queue)
+        {
+            pools.Add(prefab, queue);
+            int rest = poolWanted - queue.Count;
+            if (poolBudgetMs <= 0f || rest <= 0 || prefab == null) return;
+            GameObject first = queue.Count > 0 ? queue.Peek() : null;
+            if (poolJobs.Count == 0)
+            {
+                poolStart = Time.realtimeSinceStartup;
+                poolMade = poolFrames = 0;
+            }
+            poolJobs.Add(new PoolJob { pools = pools, prefab = prefab, queue = queue, parent = first != null ? first.transform.parent : null, rest = rest });
+        }
+
+        static void PoolTick()
+        {
+            if (poolJobs.Count == 0) return;
+            poolFrames++;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (poolJobs.Count > 0 && watch.Elapsed.TotalMilliseconds < poolBudgetMs)
+            {
+                PoolJob job = poolJobs[0];
+                Queue<GameObject> current;
+                // gone: the scene changed or the pooler built its pools again (DestroyAllObject, a new Init)
+                if (job.rest <= 0 || job.prefab == null || !job.pools.TryGetValue(job.prefab, out current) || current != job.queue)
+                {
+                    poolJobs.RemoveAt(0);
+                    continue;
+                }
+                GameObject made = Object.Instantiate(job.prefab);
+                if (job.parent != null) made.transform.parent = job.parent;
+                made.SetActive(false);
+                job.queue.Enqueue(made);
+                job.rest--;
+                poolMade++;
+            }
+            if (poolJobs.Count == 0)
+                Debug.Log("RUB_PERF4 pool spread: " + poolMade + " objects made over " + poolFrames + " frames, " +
+                          (Time.realtimeSinceStartup - poolStart).ToString("F1", Inv) + " s");
+        }
+
         static void Tick()
         {
+            if (poolBudgetMs > 0f) PoolTick();
             if (fpsMode != "game") HoldFrameRate();
             float now = Time.realtimeSinceStartup;
             // physics steps this frame (Time.fixedTime moves by a fixed step per step)
