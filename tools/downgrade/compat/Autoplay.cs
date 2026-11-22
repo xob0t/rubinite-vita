@@ -955,8 +955,23 @@ namespace RubCompat
         void SkipCutscene()
         {
             bool inCutscene = cutscene || levelNoPlayer;
+            if (mcInstance == null)
+            {
+                Type menuCore = FindType("MenuCore");
+                mcInstance = Member.Find(menuCore, "Instance");
+                mcCurrent = Member.Find(menuCore, "currentMenu");
+            }
+            object core = mcInstance == null ? null : mcInstance.Get(null);
+            var menu = core == null || mcCurrent == null ? null : mcCurrent.Get(core) as UnityEngine.Object;
             if (inCutscene)
             {
+                // not while a dialogue (any menu) is open: the skip force-ends it (SkipCheck.EndDialogueSystemInMenuStack)
+                // and Cult's priest cutscene then ran 61-112 s instead of 22; the Cross presses page dialogues
+                if (menu != null)
+                {
+                    skipCycleStart = -1f;
+                    return;
+                }
                 if (skipCycleStart < 0f) skipCycleStart = now;
                 // a cutscene the skip doesn't end in 8 s (Cult's PritestAppearOpeningCutScene ran 112 s under it,
                 // 24 s without): plain presses for the rest of it
@@ -974,14 +989,6 @@ namespace RubCompat
             skipCycleStart = -1f;
             skipGaveUp = false;
             if (player == null || now < nextMenuClose) return;
-            if (mcInstance == null)
-            {
-                Type menuCore = FindType("MenuCore");
-                mcInstance = Member.Find(menuCore, "Instance");
-                mcCurrent = Member.Find(menuCore, "currentMenu");
-            }
-            object core = mcInstance == null ? null : mcInstance.Get(null);
-            var menu = core == null || mcCurrent == null ? null : mcCurrent.Get(core) as UnityEngine.Object;
             if (menu != null && menu.GetType().Name == "Option")  // the pause menu (MenuCore opens it on a Start press outside cutscenes)
             {
                 nextMenuClose = now + 1f;
