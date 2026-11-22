@@ -31,6 +31,15 @@ The Selected state (all platforms; playtest 2026-11-22, 'menu buttons not highli
   also shows as Highlighted, doesn't happen on the PS Vita. Animation triggers stay: no Selectable of the game uses
   the Animation transition.
 
+Particle sort mode Depth (all platforms; bugs (5), the Ghost console crash): Unity 6's ParticleSystemSortMode has a
+  fifth value, Depth (4); Unity 2018.2's has four (None, Distance, OldestInFront, YoungestInFront). A
+  ParticleSystemRenderer serialized with 4 makes 2018.2's geometry job read a sort index list nobody wrote: on the
+  PS Vita the render thread took a data abort in ParticleGeomInit as Ghost's DownArrow (the bow puppet's arrows)
+  landed, every run. 27 renderers in 6 prefabs have it (DownArrow, FlameCircle, FlowerAttack, FlowerAttack_Weapon,
+  PlagueRootBodyExplosionFX, Talisman_10_FocusFlower). They sort by Distance, which orders like Depth under the
+  game's 2D orthographic cameras. RubCompat's ParticleSortModes (compat/Bugs.cs, -rub-ps-sort) does the same at run
+  time, for builds made before this rule.
+
     overlay.update(bug_overlay(exported, overlay))
 """
 
@@ -176,9 +185,53 @@ def selected_state_overlay(exported: Path, overlay: dict):
     return out
 
 
+# ParticleSystemSortMode values Unity 2018.2 has (0-3); Unity 6's Depth (4) becomes Distance (1).
+PARTICLE_RENDERER = 199
+SORT_MODE = re.compile(rb'\n  m_SortMode: (\d+)\n')
+SORT_DISTANCE = 1
+DOC_HEADER = re.compile(rb'^--- !u!(\d+) &(-?\d+)[^\n]*$', re.MULTILINE)
+
+
+def particle_sort_overlay(exported: Path, overlay: dict):
+    """The particle renderers sorted by Depth (Unity 6) sort by Distance (see the module's docstring)."""
+    from common import listing
+
+    out, renderers, overrides = {}, 0, 0
+    for relative, stat in listing(exported / 'Assets').items():
+        if stat is None or relative.suffix not in ('.unity', '.prefab'):
+            continue
+        path = Path('Assets') / relative
+        data = current_bytes(exported, overlay, path)
+        if b'm_SortMode: ' not in data:
+            continue
+        # A prefab instance's override of the field (none in the game as exported; counted so one would show).
+        overrides += len(re.findall(rb'propertyPath: m_SortMode\n\s+value: [4-9]', data))
+        marks = list(DOC_HEADER.finditer(data))
+        pieces, last, changed = [], 0, 0
+        for i, m in enumerate(marks):
+            if int(m[1]) != PARTICLE_RENDERER:
+                continue
+            end = marks[i + 1].start() if i + 1 < len(marks) else len(data)
+            body = data[m.end():end]
+            sort = SORT_MODE.search(body)
+            if not sort or int(sort[1]) <= 3:
+                continue
+            body = body[:sort.start(1)] + str(SORT_DISTANCE).encode() + body[sort.end(1):]
+            pieces += [data[last:m.end()], body]
+            last = end
+            changed += 1
+        if changed:
+            out[path] = b''.join(pieces) + data[last:]
+            renderers += changed
+    log(f'bug_rules: particle sort mode Depth -> Distance: {renderers} renderers in {len(out)} files'
+        + (f'; {overrides} prefab-instance overrides of m_SortMode above 3 left as they are' if overrides else ''))
+    return out
+
+
 def bug_overlay(exported: Path, overlay: dict):
     return {
         **material_overlay(exported, overlay),
+        **particle_sort_overlay(exported, overlay),
         **selected_state_overlay(exported, overlay),
         meta_of(FOLDER): stable_meta('folder', FOLDER, 'DefaultImporter').encode(),
         ROOT_MOTION: root_motion_text(exported, overlay).encode(),
