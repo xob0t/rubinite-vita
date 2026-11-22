@@ -921,6 +921,13 @@ namespace RubCompat
             if (loop && frames > 0) sample %= frames;
             else if (sample >= frames - MinVoice * clip.frequency / Rate) return;
             bool stream = clipData.stream;
+            if (FmodRuntime.WaitLoaded && !stream && clip.loadState != AudioDataLoadState.Loaded)
+            {
+                // -rub-fmod-ready: an in-memory clip whose data is still loading doesn't start (nor seek) yet.
+                if (clip.loadState == AudioDataLoadState.Unloaded) clip.LoadAudioData();
+                FmodRuntime.NotReady(Event, leaf.clip, clip.loadState);
+                return;
+            }
             if (stream && FmodRuntime.StreamGap > 0f && Event.Data.is3D)
             {
                 // -rub-fmod-stream-gap (3D events only, so music is never held): no streamed voice for an instance

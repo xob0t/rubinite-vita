@@ -37,6 +37,8 @@ using UnityEngine.SceneManagement;
 // -rub-fmod-cost only the cost.
 // Probes for the Ghost console crash (bugs (5)), both off unless given: -rub-fmod-silent loads the clips as usual but
 // starts no voice; -rub-fmod-noload loads no clip either (no sound at all).
+// -rub-fmod-ready: a voice of an in-memory clip starts only once the clip's audio data is Loaded (the Ghost crash
+// came the frame the bow puppet's event started voices, several mid-clip, on clips loaded that same frame).
 // -rub-fmod-stream-gap <s>: for 3D events (never music): an instance started within s seconds of the event's previous
 // instance opens no streamed voice (its in-memory voices play), and an instance restarts a streamed clip at most once
 // every s seconds. Ghost's bow puppet lights FireOnGround objects whose emitters start
@@ -322,6 +324,8 @@ namespace RubCompat
             LogVoices = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-log");
             Silent = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-silent");
             StreamGap = RubFlags.Number(ProbeFiles.Args, "-rub-fmod-stream-gap", 0f);
+            WaitLoaded = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-ready");
+            if (WaitLoaded) Debug.Log("RUB_FMOD ready: in-memory voices wait for their clip's data");
             if (StreamGap > 0f) Debug.Log("RUB_FMOD stream gap " + StreamGap.ToString(System.Globalization.CultureInfo.InvariantCulture) + " s");
             NoLoad = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-noload");
             if (Silent || NoLoad) Debug.Log("RUB_FMOD probe: " + (NoLoad ? "no clip loads, no voices" : "clips load, no voices"));
@@ -543,6 +547,16 @@ namespace RubCompat
         // A free voice, or the quietest one playing if it is quieter than the sound that wants one; null if none.
         internal static bool Silent, NoLoad;
         internal static float StreamGap;
+        internal static bool WaitLoaded;
+        static int notReady;
+
+        // -rub-fmod-ready: a voice not started because its clip's audio data isn't loaded yet.
+        internal static void NotReady(FmodEvent ev, int clip, AudioDataLoadState state)
+        {
+            notReady++;
+            if (LogVoices || notReady <= 20 || notReady % 100 == 0)
+                Debug.Log("RUB_FMOD not ready: " + Name(ev) + " clip " + Data.clips[clip].path + " " + state + " (" + notReady + " voices)");
+        }
         static int streamsHeld;
 
         // -rub-fmod-stream-gap: a streamed voice an instance doesn't open.
