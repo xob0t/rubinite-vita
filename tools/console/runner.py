@@ -443,8 +443,8 @@ class Console:
         return 'app: RUBI' in perf
 
     def frozen(self, perf):
-        """The app is listed but draws nothing while the system shell draws: a crash, whose report the console
-        writes while the app stays listed (bugs (5): the Ghost 'hangs' were crashes; their dumps waited for the cap)."""
+        """The app is listed but draws nothing while the system shell draws: a crash or a hang (bugs (5): every Ghost
+        run since 9c14b47 stopped like this; the runner waited to its cap and pulled no dump)."""
         m = re.search(r'fps: app=([\d.]+) shell=([\d.]+)', perf)
         return self.alive(perf) and m is not None and float(m.group(1)) == 0 and float(m.group(2)) > 0
 

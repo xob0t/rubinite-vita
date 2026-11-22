@@ -67,7 +67,7 @@ Results from two requests are on two builds unless their `build` is the same.
 4. Per run: `vita.py args` with the run's flags and a `-rub-tag <request>-<run>-<random-id>`, `vita.py launch`, then every 20 s `do "nosleep on; screen on"` and `perf` (kept as `<run>.perf.N`), and from 60 s every 30 s the log.
    The run ends when the log header has the exact tag and the log contains its end line: `RUB_SCENES done` (MultiRun), else `RUB_FRAMES fight` (or `RUB_FRAMES run` without load).
    It also ends when the app is gone for 3 polls after it was seen (the crash dump is pulled), or at the cap (load and boot allowance plus each scene's `cap_s`).
-   A crash usually leaves the app listed: `perf` shows `app=0.0` while the system shell draws (`shell=60.0`) and every core idles, which looked like a hang. Three such polls end the run as `crashed`: the runner quits the app, waits 30 s for the crash report and pulls the dump.
+   A crash, and a hang too, can leave the app listed while `perf` shows `app=0.0` with the system shell drawing (`shell=60.0`) and every core idle. Three such polls end the run as `crashed`: the runner quits the app, waits 30 s and pulls the newest dump, if any (check its APP_INFO: other ports share the console's dump folder).
    No fixed sleep: round 4 lost fight lines when the log was fetched before quit-after.
    Then it saves the log to `work/console-results/<name>/<run>.log`, quits the game and clears the launch flags.
 5. Battery: before each run, under 30 % (`--min-battery`), it stops and posts "charge the console" in the Log.
