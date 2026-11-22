@@ -143,6 +143,11 @@ expect('damage already dealt before the first heartbeat is counted',
 expect('bossfloor count follows the actual colon syntax',
        runner.fight_quality([first.replace('events=x', 'events=god:1,bossfloor:2')], 'ALevel')['bossfloor'] == 2)
 expect('fight beats from the previous scene are ignored', runner.fight_quality([first], 'BLevel')['beats'] == 0)
+part = '3.0 RUB_AUTOPLAY t=3 phase=Fight events=x target=Part/Part_2 hp=60 start=60 dist=4 marks=0 boss=Core bosshp={} scene=ALevel'
+expect('the level boss falling while the bot fights its parts counts as damage',
+       runner.fight_quality([part.format('5.0'), part.format('4.0')], 'ALevel')['hp_fell'])
+expect('an unchanged boss under untouched parts is no damage',
+       not runner.fight_quality([part.format('5.0'), part.format('5.0')], 'ALevel')['hp_fell'])
 
 for key, value in [('flags', '-rub-hide'), ('scenes', 'BeastLevel'), ('cap_s', '300'),
                    ('engaged', []), ('ab', 1), ('name', 'r1\n'), ('flags', ['-rub-fixed-step', '0'])]:
