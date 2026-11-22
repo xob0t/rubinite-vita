@@ -917,6 +917,7 @@ namespace RubCompat
             if (loop && frames > 0) sample %= frames;
             else if (sample >= frames - MinVoice * clip.frequency / Rate) return;
             bool stream = clipData.stream;
+            if (stream && !FmodRuntime.StreamStartAllowed(leaf.clip)) return;
             FmodVoice voice = FmodRuntime.Allocate(stream, gain * Mathf.Pow(10f, db / 20f));
             if (voice == null) return;
             voice.Owner = this;
