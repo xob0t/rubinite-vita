@@ -28,6 +28,7 @@ namespace RubCompat
 
         bool released, paused, effectivePaused, started, virtualVoices, stopping, fading, resuming;
         float gain = 1f, audibleGain = 1f, pan, distance;
+        bool noStreams;  // -rub-fmod-stream-gap: started right after another instance of its event
         float[] parameters = new float[0];
         bool[] active = new bool[0];
         double[] spawnAt = new double[0];        // scatterers' next sound
@@ -172,6 +173,7 @@ namespace RubCompat
             if (started) Finish(true);
             float time = Time.realtimeSinceStartup;
             if (data.cooldown > 0f && time - Event.LastStart < data.cooldown) return;  // FMOD skips it
+            noStreams = FmodRuntime.StreamGap > 0f && time - Event.LastStart < FmodRuntime.StreamGap;  // -rub-fmod-stream-gap
             Event.LastStart = time;
             // FMOD's default stealing for an event at its instance limit: the oldest instance stops.
             if (data.maxInstances > 0)
@@ -917,7 +919,11 @@ namespace RubCompat
             if (loop && frames > 0) sample %= frames;
             else if (sample >= frames - MinVoice * clip.frequency / Rate) return;
             bool stream = clipData.stream;
-            if (stream && !FmodRuntime.StreamStartAllowed(leaf.clip)) return;
+            if (stream && noStreams)
+            {
+                FmodRuntime.StreamHeld(Event, leaf.clip);
+                return;
+            }
             FmodVoice voice = FmodRuntime.Allocate(stream, gain * Mathf.Pow(10f, db / 20f));
             if (voice == null) return;
             voice.Owner = this;

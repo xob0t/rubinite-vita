@@ -37,9 +37,10 @@ using UnityEngine.SceneManagement;
 // -rub-fmod-cost only the cost.
 // Probes for the Ghost console crash (bugs (5)), both off unless given: -rub-fmod-silent loads the clips as usual but
 // starts no voice; -rub-fmod-noload loads no clip either (no sound at all).
-// -rub-fmod-stream-gap <s>: a streamed clip's voice starts at most once every s seconds (per clip). Ghost's bow puppet
-// lights FireOnGround objects whose emitters start GP_Puppet_Item_Fire_Loop_Space over and over (maxInstances 4, the
-// oldest stolen): ~40 voice starts a second, among them two streamed MP3 clips seeked 0.5-1.9 M samples in.
+// -rub-fmod-stream-gap <s>: an instance started within s seconds of the event's previous instance opens no streamed
+// voice (its in-memory voices play). Ghost's bow puppet lights FireOnGround objects whose emitters start
+// GP_Puppet_Item_Fire_Loop_Space over and over (maxInstances 4, the oldest stolen): ~40 voice starts a second, among
+// them two streamed MP3 clips seeked 0.5-1.9 M samples in.
 
 // Part of RubCompat; see Compat2018.cs.
 namespace RubCompat
@@ -320,8 +321,6 @@ namespace RubCompat
             LogVoices = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-log");
             Silent = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-silent");
             StreamGap = RubFlags.Number(ProbeFiles.Args, "-rub-fmod-stream-gap", 0f);
-            streamStarted = new float[Data.clips.Length];
-            for (int i = 0; i < streamStarted.Length; i++) streamStarted[i] = float.NegativeInfinity;
             if (StreamGap > 0f) Debug.Log("RUB_FMOD stream gap " + StreamGap.ToString(System.Globalization.CultureInfo.InvariantCulture) + " s");
             NoLoad = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-noload");
             if (Silent || NoLoad) Debug.Log("RUB_FMOD probe: " + (NoLoad ? "no clip loads, no voices" : "clips load, no voices"));
@@ -543,21 +542,14 @@ namespace RubCompat
         // A free voice, or the quietest one playing if it is quieter than the sound that wants one; null if none.
         internal static bool Silent, NoLoad;
         internal static float StreamGap;
-        static float[] streamStarted;
         static int streamsHeld;
 
-        // -rub-fmod-stream-gap: whether a voice of this streamed clip may start now (and if so, it counts as started).
-        internal static bool StreamStartAllowed(int clip)
+        // -rub-fmod-stream-gap: a streamed voice an instance doesn't open.
+        internal static void StreamHeld(FmodEvent ev, int clip)
         {
-            if (StreamGap <= 0f || streamStarted == null) return true;
-            float now = Time.unscaledTime;
-            if (now - streamStarted[clip] < StreamGap)
-            {
-                if (LogVoices || ++streamsHeld <= 5) Debug.Log("RUB_FMOD stream gap: no new voice of " + Data.clips[clip].path + " (" + streamsHeld + " held)");
-                return false;
-            }
-            streamStarted[clip] = now;
-            return true;
+            streamsHeld++;
+            if (LogVoices || streamsHeld <= 5 || streamsHeld % 100 == 0)
+                Debug.Log("RUB_FMOD stream gap: " + Name(ev) + " restarted within the gap, no voice of " + Data.clips[clip].path + " (" + streamsHeld + " held)");
         }
 
         internal static FmodVoice Allocate(bool stream, float gain)
