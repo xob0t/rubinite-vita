@@ -139,7 +139,7 @@ def remove_stale(out, build):
     kept = {'boot.config', 'Resources/unity default resources'}  # package.vita_folder's
     for path in sorted(p for p in media.rglob('*') if p.is_file()):
         name = path.relative_to(media).as_posix()
-        if il2cpp.is_code_output('Media/' + name) or name.startswith('Plugins/') or name in kept:
+        if il2cpp.is_code_output('Media/' + name) or name in kept:
             continue
         if name not in build.written:
             progress.console.print(f'Removing {name}: an older build wrote it, this one did not')
@@ -148,18 +148,14 @@ def remove_stale(out, build):
 
 def predicted_data_files(out, record):
     """The number of data files the data pass will leave in `out`, before it runs: what the folder's last build
-    recorded, or the files it has, or else builds/'s (counted as `out` would have them: native plugins in Media/
-    Plugins only when `out` has them yet)."""
+    recorded, or the files it has, or else builds/'s. Native plugins are code outputs."""
     if 'data_files' in record.get('data', {}):
         return record['data']['data_files']
     if any((out / 'Media').glob('level*')):
         return il2cpp.data_file_count(out)
 
-    def plugins(folder):
-        return sum(1 for p in (folder / 'Media' / 'Plugins').glob('*') if p.is_file())
-
     if out != paths.OUT and any((paths.OUT / 'Media').glob('level*')):
-        return il2cpp.data_file_count(paths.OUT) - plugins(paths.OUT) + plugins(out)
+        return il2cpp.data_file_count(paths.OUT)
     return il2cpp.data_file_count(out)
 
 
@@ -262,7 +258,7 @@ def code_only(out, assemblies, compat, data_commit=None):
             problems.append(f'project or build switches changed: {", ".join(changed)}')
         if problems:
             progress.fail('Code-only build refused, a full build is needed:\n  ' + '\n  '.join(problems))
-        files = before['data_files'] if before and 'data_files' in before else il2cpp.data_file_count(out)
+        files = il2cpp.data_file_count(out)
         code = CodeModule(out, files, swap)
         code.run()
         pipeline.native_plugins(out)

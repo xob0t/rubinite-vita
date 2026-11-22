@@ -60,6 +60,13 @@ namespace RubCompat
             if (held) Collect("pause", (long)(PauseMinMB * MB));
         }
 
+        // -rub-scenes-clean requests a full collection even when the Vita collector is held.
+        internal static void CleanScene()
+        {
+            if (held) Collect("scenes-clean", 0);
+            else GC.Collect();
+        }
+
         static void CheckCap()
         {
             Collect("cap", cap);
@@ -76,8 +83,8 @@ namespace RubCompat
             long before = GC.GetTotalMemory(false);
             var watch = Stopwatch.StartNew();
             GC_enable();
-            GC.Collect();
-            GC_disable();
+            try { GC.Collect(); }
+            finally { GC_disable(); }
             Debug.Log("RUB_GC " + where + ": " + watch.Elapsed.TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture) + " ms, " +
                       garbage / 1024 + " KB allocated since the last, heap " + Mb(before) + " -> " + Mb(GC.GetTotalMemory(false)) + " MB");
         }

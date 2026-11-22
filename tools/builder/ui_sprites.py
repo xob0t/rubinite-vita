@@ -14,6 +14,7 @@ textures at one scale for both axes (uniform_scale) and their sprites as Unity d
     guids()   # frozenset of texture guids (the scan is cached in work/builder/ui_sprites.json)
 """
 
+import hashlib
 import json
 import os
 import re
@@ -22,7 +23,7 @@ from functools import cache
 from paths import PROJECT, WORK
 
 CACHE = WORK / 'ui_sprites.json'
-VERSION = 1
+VERSION = 2
 SPRITE_REF = re.compile(r'm_Sprite: \{fileID: -?\d+, guid: ([0-9a-f]{32})')
 PPTR_CURVE = re.compile(r'\n  - curve:\n((?:    - time: .*\n      value: .*\n)*)    attribute: m_Sprite\n    path: .*\n    classID: 114\n')
 CURVE_REF = re.compile(r'value: \{fileID: -?\d+, guid: ([0-9a-f]{32})')
@@ -37,11 +38,11 @@ def _files():
 
 
 def _fingerprint(paths):
-    n, size, newest = 0, 0, 0.0
+    digest = hashlib.sha256()
     for p in paths:
         st = os.stat(p)
-        n, size, newest = n + 1, size + st.st_size, max(newest, st.st_mtime)
-    return [VERSION, str(PROJECT), n, size, newest]
+        digest.update(repr((p, st.st_size, st.st_mtime_ns)).encode())
+    return [VERSION, str(PROJECT), digest.hexdigest()]
 
 
 @cache

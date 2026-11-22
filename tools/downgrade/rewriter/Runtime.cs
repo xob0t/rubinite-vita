@@ -125,6 +125,32 @@ partial class DowngradeAssemblies
                 type.Interfaces.Remove(listed);
                 count++;
             }
+        return count + DropUniTaskValueTaskConversions(module, dropped);
+    }
+
+    // With the source interfaces gone, the conversion operators would pass a UniTask source where
+    // the ValueTask constructor expects an IValueTaskSource. The only callers are the two AsValueTask
+    // wrappers, which the game does not use. Keep the conversions in the other direction.
+    static int DropUniTaskValueTaskConversions(ModuleDefinition module, HashSet<string> dropped)
+    {
+        TypeDefinition extensions = module.GetType("Cysharp.Threading.Tasks.UniTaskValueTaskExtensions");
+        if (extensions == null) return 0;
+        int count = 0;
+        foreach (string arity in new[] { "", "`1" })
+        {
+            if (!dropped.Contains("RubCompat.System_Threading_Tasks_Sources_IValueTaskSource" + arity)) continue;
+            TypeDefinition task = module.GetType("Cysharp.Threading.Tasks.UniTask" + arity);
+            MethodDefinition wrapper = extensions.Methods.Single(m => m.Name == "AsValueTask" && m.IsStatic &&
+                m.Parameters.Count == 1 && m.Parameters[0].ParameterType is ByReferenceType &&
+                m.Parameters[0].ParameterType.GetElementType().FullName == task.FullName);
+            MethodDefinition conversion = task.Methods.Single(m => m.Name == "op_Implicit" && m.IsStatic &&
+                m.Parameters.Count == 1 && m.Parameters[0].ParameterType is ByReferenceType &&
+                m.Parameters[0].ParameterType.GetElementType().FullName == task.FullName &&
+                m.ReturnType.GetElementType().FullName == wrapper.ReturnType.GetElementType().FullName);
+            extensions.Methods.Remove(wrapper);
+            task.Methods.Remove(conversion);
+            count += 2;
+        }
         return count;
     }
 

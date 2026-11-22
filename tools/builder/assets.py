@@ -9,6 +9,7 @@ AudioClip (8300000), a font its Font (12800000) with a material and texture, a s
 import os
 import pickle
 import re
+import uuid
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -34,7 +35,7 @@ IMPORTED = {
     '.txt': [(49, 4900000)], '.bytes': [(49, 4900000)], '.xml': [(49, 4900000)], '.json': [(49, 4900000)],
     '.csv': [(49, 4900000)], '.webm': [(329, 32900000)], '.mp4': [(329, 32900000)],
 }  # fmt: skip
-INDEX_VERSION = 3  # 2: cubemaps (textureShape 2) are class 89; 3: .playable and .signal assets
+INDEX_VERSION = 4  # include file sizes in the index stamp
 SKIP = {'.cs', '.dll', '.hlsl', '.cginc', '.unity', '.meta', '.md', '.so'}
 
 
@@ -85,21 +86,30 @@ class AssetDB:
         self.project = project
         cache_file = WORK / f'assetdb-{INDEX_VERSION}.pickle'  # a new version reindexes every asset
         cache = {}
-        if cache_file.exists():
-            with open(cache_file, 'rb') as f:
+        try:
+            with cache_file.open('rb') as f:
                 cache = pickle.load(f)
+        except (OSError, EOFError, pickle.UnpicklingError):
+            pass
         fresh = {}
         self.by_guid = {}
         for meta, stamp in progress.track(list(walk_metas(project / 'Assets')), "Indexing the project's assets"):
             hit = cache.get(meta)
+            if stamp[1] is None:
+                continue
             a = hit[1] if hit and hit[0] == stamp else self.index(meta)
             fresh[meta] = (stamp, a)
             if a is not None:
                 self.by_guid[a.guid] = a
         if fresh.keys() != cache.keys() or any(fresh[k][0] != cache[k][0] for k in fresh):
             WORK.mkdir(parents=True, exist_ok=True)
-            with open(cache_file, 'wb') as f:
-                pickle.dump({k: (v[0], v[1] and v[1].stripped()) for k, v in fresh.items()}, f)
+            temp = cache_file.with_suffix(f'.{uuid.uuid4().hex}.tmp')
+            try:
+                with temp.open('wb') as f:
+                    pickle.dump({k: (v[0], v[1] and v[1].stripped()) for k, v in fresh.items()}, f)
+                temp.replace(cache_file)
+            finally:
+                temp.unlink(missing_ok=True)
 
     def index(self, meta):
         source = meta[: -len('.meta')]
@@ -161,14 +171,18 @@ def unityyaml_scalar(text):
 
 
 def walk_metas(root):
-    """(meta path, (mtime of the meta, mtime of its source)) for every .meta under root."""
+    """(meta path, (meta stamp, source stamp)) for every .meta under root."""
     stack = [str(root)]
     while stack:
         with os.scandir(stack.pop()) as it:
             entries = list(it)
-        times = {e.name: e.stat().st_mtime_ns for e in entries if not e.is_dir()}
+        stamps = {}
+        for e in entries:
+            if not e.is_dir():
+                stat = e.stat()
+                stamps[e.name] = (stat.st_size, stat.st_mtime_ns)
         for e in entries:
             if e.is_dir():
                 stack.append(e.path)
             elif e.name.endswith('.meta'):
-                yield e.path, (times[e.name], times.get(e.name[:-5], 0))
+                yield e.path, (stamps[e.name], stamps.get(e.name[:-5]))

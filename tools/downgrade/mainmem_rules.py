@@ -15,6 +15,7 @@ import os
 import re
 from pathlib import Path
 
+from asset_rules import current_bytes, current_text
 from common import log
 
 COMBUSTION = 'Combustion_Debuff'
@@ -36,10 +37,11 @@ def _field(doc, name):
 
 
 class _Project:
-    def __init__(self, assets: Path):
-        self.assets = assets
+    def __init__(self, exported: Path, overlay: dict):
+        self.exported, self.overlay = exported, overlay
+        self.assets = exported / 'Assets'
         self.by_guid = {}  # guid -> path under assets
-        for folder, _, files in os.walk(assets):
+        for folder, _, files in os.walk(self.assets):
             for name in files:
                 if not name.endswith('.meta'):
                     continue
@@ -50,15 +52,19 @@ class _Project:
                     self.by_guid[m.group(1)] = meta.with_suffix('')
         self.docs_cache, self.refs_cache = {}, {}
 
+    def read(self, path):
+        return current_bytes(self.exported, self.overlay, path.relative_to(self.exported))
+
     def refs(self, guid):
         if guid not in self.refs_cache:
             path = self.by_guid.get(guid)
-            self.refs_cache[guid] = {g.decode() for g in GUID.findall(path.read_bytes())} - {guid} if path and path.is_file() else set()
+            refs = GUID.findall(self.read(path)) if path is not None and path.is_file() else []
+            self.refs_cache[guid] = {g.decode() for g in refs} - {guid}
         return self.refs_cache[guid]
 
-    def docs(self, path: Path):
+    def docs(self, path: Path, raw=None):
         if path not in self.docs_cache:
-            b = path.read_bytes()
+            b = self.read(path) if raw is None else raw
             marks = list(DOC.finditer(b))
             self.docs_cache[path] = {
                 m.group(2): (int(m.group(1)), bool(m.group(3)), b[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(b)])
@@ -128,22 +134,22 @@ class _Project:
         return out | (self.animator_textures(p, go) if go else set())
 
 
-def read_textures(exported: Path):
+def read_textures(exported: Path, overlay: dict | None = None):
     """(guids of the images the game can read the pixels of, number of users found, unresolved users)."""
     import asset_rules
     from common import build_switches
 
     dynamic_shapes = build_switches('vita', ('project',))['RUB_SHAPE_TEXTURES'] == 'on'
-    project = _Project(exported / 'Assets')
+    project = _Project(exported, overlay if overlay is not None else {})
     marks = {name: f'fileID: {asset_rules.script_file_id("", name)},'.encode() for name in (COMBUSTION, FOLLOW)}
     needed, users, unresolved = set(), 0, []
     for guid, path in project.by_guid.items():
         if path.suffix not in ('.unity', '.prefab') or not path.is_file():
             continue
-        raw = path.read_bytes()
+        raw = project.read(path)
         if not any(m in raw for m in marks.values()) and b'm_Texture: {fileID: 2800000' not in raw:
             continue
-        docs = project.docs(path)
+        docs = project.docs(path, raw)
         for cls, stripped, doc in list(docs.values()):
             if cls == 198:
                 m = SHAPE_TEX.search(doc)
@@ -181,7 +187,7 @@ def readable_overlay(exported: Path, overlay: dict, platform: str):
     """On the PS Vita, the textures' metas with isReadable 0 where nothing reads their pixels (see the module's text)."""
     if platform != 'vita':
         return {}
-    needed, users, unresolved, project = read_textures(exported)
+    needed, users, unresolved, project = read_textures(exported, overlay)
     if unresolved:
         # A reader whose renderer can't be followed: keep every texture readable rather than guess.
         log(f'Readable textures: {len(unresolved)} readers not followed ({", ".join(sorted(set(unresolved))[:5])}): all kept readable')
@@ -192,7 +198,7 @@ def readable_overlay(exported: Path, overlay: dict, platform: str):
             continue
         relative = Path('Assets') / path.relative_to(project.assets)
         meta = relative.with_name(relative.name + '.meta')
-        text = overlay[meta].decode('utf-8') if meta in overlay else (exported / meta).read_text(encoding='utf-8')
+        text = current_text(exported, overlay, meta).replace('\r\n', '\n')
         if not READABLE.search(text):
             continue
         if guid in needed:

@@ -42,7 +42,11 @@ AVAILABLE = [
 ]
 
 
-def compile_shader(text, shader_dir, stage, entry, target, keywords):
+def include_dirs(shader_dir):
+    return [shader_dir, PROJECT, CGINCLUDES, PSP2_PLAYER / 'CgBatchPlugins64' / 'include']
+
+
+def compile_shader(text, shader_dir, stage, entry, target, keywords, level='-O3'):
     """((gxp, the SDB's XML text), log), or (None, log) when it fails: the SDB holds the declared
     types and semantics the GXP leaves out."""
     vertex = stage == 'vp'
@@ -60,14 +64,9 @@ def compile_shader(text, shader_dir, stage, entry, target, keywords):
     src.write_bytes(text.encode())
     # -nofastint is missing from the command line Unity logs, yet the reference build's programs
     # were compiled with it: without it, vertex programs that convert floats to ints differ.
-    command = [str(PSP2CGC), str(src), '-O3', '-W3', '-fastmath', '-pedantic', '-fx', '-nofastint']
+    command = [str(PSP2CGC), str(src), level, '-W3', '-fastmath', '-pedantic', '-fx', '-nofastint']
     command += ['-D' + d for d in defines]
-    command += [
-        f'-I{shader_dir}',
-        f'-I{PROJECT}',
-        f'-I{CGINCLUDES}',
-        f'-I{PSP2_PLAYER / "CgBatchPlugins64" / "include"}',
-    ]
+    command += [f'-I{d}' for d in include_dirs(shader_dir)]
     command += ['-profile', 'sce_vp_psp2' if vertex else 'sce_fp_psp2', '-entry', entry, '-o', str(out)]
     command += ['-xmlsdb', str(sdb_file)]
     result = subprocess.run(command, capture_output=True, text=True, cwd=PROJECT, check=False)

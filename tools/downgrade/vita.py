@@ -761,18 +761,19 @@ def files(folder: str):
         walk(folder)
 
 
-def check_lock(name):
-    """Stop a changing command while the vita-device lock is someone else's (lock.ours: any run this
-    process is in, or RUB_HOLDER): a job whose lock take failed would otherwise quit another job's run
-    and overwrite its flags."""
-    lock.clear_stale('vita-device')
-    text = lock.holder_of('vita-device')
-    if text is None or lock.ours('vita-device'):
+@contextlib.contextmanager
+def changing(name):
+    """Hold the device for the whole changing command, including commands started by hand."""
+    if lock.ours('vita-device'):
+        yield
         return
-    sys.exit(
-        f'vita.py {name}: the console is held by "{text}" (vita-device lock). Run inside '
-        '`lock.py run vita-device ...`, or set RUB_HOLDER=<your holder name> after taking it.'
-    )
+    holder = f'vita.py {os.getpid()}: {name}'
+    if lock.take('vita-device', holder, 0, process=True) != 0:
+        sys.exit(lock.NOT_TAKEN)
+    try:
+        yield
+    finally:
+        lock.release('vita-device', holder)
 
 
 def quit_game():
@@ -871,8 +872,12 @@ def run_command():
         parser.error('--show goes with args')
     if args.show and args.rest:
         parser.error('args --show changes nothing: give it no flags')
-    if args.command in CHANGING and not args.show:
-        check_lock(args.command)
+    guard = changing(args.command) if args.command in CHANGING and not args.show else contextlib.nullcontext()
+    with guard:
+        execute(args)
+
+
+def execute(args):
     build = args.build or build_folder('vita')
 
     if args.command == 'quit':

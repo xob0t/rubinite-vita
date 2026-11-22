@@ -37,7 +37,7 @@ import typemodel
 import unityyaml
 from assets import REF
 from layout import BUILTIN_EXTRA, build_scenes
-from paths import EDITOR_DATA, PROJECT, TARGET, WORK
+from paths import EDITOR_DATA, PROJECT, TARGET
 from placement import DEFAULT_RESOURCES, AssetContext, first_path_id
 
 GGM = 'globalgamemanagers'
@@ -162,20 +162,6 @@ def execution_order(ty, dll):
     return EXECUTION_ORDER.get((ty.namespace, ty.name), 0)
 
 
-def managed_folder(project=PROJECT):
-    """Every assembly the field models can need in one folder: the project's, Unity's and the
-    extensions' runtime DLLs (which scripts.Scripts.managed misses below the first level)."""
-    folder = WORK / 'managers' / 'managed'
-    folder.mkdir(parents=True, exist_ok=True)
-    sources = list(scriptlib.Scripts(project).managed.glob('*.dll'))
-    sources += [d.path for d in dlls(project) if d.kind == EXTENSION]
-    for src in sources:
-        dst = folder / src.name
-        if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
-            dst.write_bytes(src.read_bytes())
-    return folder
-
-
 RECT_OFFSET = [
     {'n': n, 'node': {'k': 'prim', 't': 'int', 'size': 4}} for n in ('m_Left', 'm_Right', 'm_Top', 'm_Bottom')
 ]
@@ -231,7 +217,8 @@ def monoscripts(layout, project=PROJECT):
     found.sort(key=lambda s: s.order_key)
     start = first_path_id(GGA) + len(layout.objects(GGA))
     concrete = [s for s in found if not (s.type.abstract or s.type.generic)]
-    models = typemodel.models(managed_folder(project), [(s.assembly_name, s.type.full_name) for s in concrete])
+    managed = scriptlib.Scripts(project).managed
+    models = typemodel.models(managed, [(s.assembly_name, s.type.full_name) for s in concrete])
     for i, s in enumerate(found):
         s.path_id = start + i
         digest = bytes(16)

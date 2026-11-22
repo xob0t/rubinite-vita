@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
@@ -272,7 +273,7 @@ namespace RubCompat
         int index = -1;                  // the -rub-scenes entry running (or asked for)
         float askedAt, loadedAt = -1f, lastFrameAt = -1f, started;
         string current;                  // the scene being measured (-rub-scenes' entry, or -rub-ab's active scene)
-        bool waitingForLoad, finished;
+        bool waitingForLoad, cleaning, finished;
         Histogram sceneHist = new Histogram();
         double sceneFightMs;
 
@@ -378,15 +379,29 @@ namespace RubCompat
                 // leaves it to the game.
                 if (index > 0 && clean)
                 {
-                    Resources.UnloadUnusedAssets();
-                    GC.Collect();
-                    Debug.Log("RUB_SCENES clean " + scene.name + ": UnloadUnusedAssets + GC.Collect");
+                    cleaning = true;
+                    StartCoroutine(CleanScene(scene.name));
                 }
             }
             else if (scene.name != current)
             {
                 if (abStarted) EndAb();
                 BeginScene(scene.name);
+            }
+        }
+
+        IEnumerator CleanScene(string scene)
+        {
+            try
+            {
+                yield return Resources.UnloadUnusedAssets();
+                Gc.CleanScene();
+                Debug.Log("RUB_SCENES clean " + scene + ": UnloadUnusedAssets + GC.Collect");
+            }
+            finally
+            {
+                lastFrameAt = Time.realtimeSinceStartup;
+                cleaning = false;
             }
         }
 
@@ -424,7 +439,7 @@ namespace RubCompat
                 Next(now);
                 return;
             }
-            if (current == null || loadedAt < 0f || waitingForLoad) return;
+            if (current == null || loadedAt < 0f || waitingForLoad || cleaning) return;
             if (memoryAt > 0f && now >= memoryAt)
             {
                 memoryAt = -1f;

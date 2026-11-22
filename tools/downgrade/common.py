@@ -201,10 +201,11 @@ def root_too_long(extracting=False, root=None):
     files are in the repository (tools/external, which setup.py --vita extracts: extracting); an installed editor's
     files are under %LOCALAPPDATA%, and then the folder's length doesn't matter."""
     root = root or ROOT
-    if len(str(root)) <= MAX_ROOT or not (extracting or unity_files(TARGET).exists()):
+    length = len(str(root).encode('utf-16-le', errors='surrogatepass')) // 2
+    if length <= MAX_ROOT or not (extracting or unity_files(TARGET).exists()):
         return ''
     return (
-        f"This folder's path is {len(str(root))} characters long:\n  {root}\n"
+        f"This folder's path is {length} UTF-16 units long:\n  {root}\n"
         f"The PS Vita build needs {MAX_ROOT} or fewer: Unity's IL2CPP can't open files with a longer path. "
         r'Move the whole folder to a short path such as C:\rubinite and run it again there.'
     )

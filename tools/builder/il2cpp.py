@@ -112,7 +112,7 @@ def is_code_output(relative):
     """Whether a Media file is one the code step writes (so not counted in g_PSP2FileCount)."""
     return (
         relative in CODE_FILES
-        or relative.startswith(('Media/Modules/', 'Media/Metadata/'))
+        or relative.startswith(('Media/Modules/', 'Media/Metadata/', 'Media/Plugins/'))
         or relative.endswith('-resources.dat')
     )
 
@@ -616,6 +616,21 @@ def check_path_lengths(work=BUILD):
         )
 
 
+def module_stamp(project, files, xmls, appinfo):
+    """Fingerprint the inputs to the whole UnityLinker and IL2CPP pass."""
+    return digest(
+        NRE_PATCH,
+        il2cpp_locks.stamp(),  # cpu
+        *(f'{n}:{hashlib.sha256(p.read_bytes()).hexdigest()}' for n, p in sorted(files.items())),
+        *(xmls[n] for n in sorted(xmls)),
+        *(p.read_bytes() for p in project_link_xmls(project)),
+        appinfo,
+        Path(__file__).read_bytes(),  # the linker and compiler invocations
+        *(p.read_bytes() for p in (UNITY_LINKER, IL2CPP, PLUGIN, MAP_FILE_PARSER, PSP2SNC, NATIVE_LINK)),
+        *(p.read_bytes() for p in sorted(WHITELISTS.glob('*.xml'), key=ordinal_ignore_case)),
+    )
+
+
 def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BUILD, data_files=None, swap=None):
     """Build the code module and copy what the code step writes into `out`. Returns a dict of timings.
     data_files: the number of data files the module's g_PSP2FileCount counts, for a module built before or beside
@@ -643,16 +658,7 @@ def build(out=paths.OUT, project=paths.PROJECT, count=None, force=False, work=BU
     il2cpp_locks.patch()  # cpu: inert unless RUB_FAST_LOCKS=1 puts its define in the compiler flags
 
     files = inputs.files()
-    stamp = digest(
-        NRE_PATCH,
-        il2cpp_locks.stamp(),  # cpu
-        *(f'{n}:{hashlib.sha256(p.read_bytes()).hexdigest()}' for n, p in sorted(files.items())),
-        *(xmls[n] for n in sorted(xmls)),
-        *(p.read_bytes() for p in project_link_xmls(project)),
-        appinfo,
-        UNITY_LINKER.stat().st_size,
-        IL2CPP.stat().st_size,
-    )
+    stamp = module_stamp(project, files, xmls, appinfo)
     staging = work / 'StagingArea'
     data, managed, native = staging / 'Data', staging / 'Data' / 'Managed', staging / 'Data' / 'Native'
     generated = staging / 'il2cppOutput'

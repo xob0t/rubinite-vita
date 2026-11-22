@@ -201,15 +201,19 @@ def _closure(start, refs):
 
 def game_material_keywords(game: Path, joined=True) -> dict:
     """{material name: [keywords]} of the game's materials (Unity 6's m_ValidKeywords; all of a name's, joined), read
-    with UnityPy from game (Rubinite_Data) and cached by its files' sizes in work/perf-material-keywords.json.
+    with UnityPy from game (Rubinite_Data) and cached by file size and timestamp in work/perf-material-keywords.json.
     joined=False: {material name: [[keywords] of each distinct set its materials have]}."""
     import json
 
+    game = game.resolve()
     files = sorted(p for p in game.iterdir() if p.suffix == '.assets' or (p.name.startswith('level') and not p.suffix))
-    stamp = [[p.name, p.stat().st_size] for p in files]
+    stamp = []
+    for p in files:
+        stat = p.stat()
+        stamp.append([p.name, stat.st_size, stat.st_mtime_ns])
     if KEYWORD_CACHE.exists():
         cached = json.loads(KEYWORD_CACHE.read_text(encoding='utf-8'))
-        if cached.get('stamp') == stamp and 'sets' in cached:
+        if cached.get('game') == str(game) and cached.get('stamp') == stamp and 'sets' in cached:
             return _joined(cached['sets']) if joined else cached['sets']
     from concurrent.futures import ProcessPoolExecutor
 
@@ -219,7 +223,8 @@ def game_material_keywords(game: Path, joined=True) -> dict:
             for name, valid in found:
                 sets[name].add(tuple(sorted(valid)))
     out = {k: sorted(list(x) for x in v) for k, v in sets.items()}
-    KEYWORD_CACHE.write_text(json.dumps({'stamp': stamp, 'sets': out}, ensure_ascii=False), encoding='utf-8')
+    record = {'game': str(game), 'stamp': stamp, 'sets': out}
+    KEYWORD_CACHE.write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
     return _joined(out) if joined else out
 
 
@@ -385,13 +390,13 @@ def repack_marks(folder: Path, report=None, game: Path = None):
 USER_DATA = re.compile(r'^  userData: ?(.*)$', re.M)
 
 
-def repack_overlay(exported: Path, overlay: dict, platform: str):
+def repack_overlay(exported: Path, overlay: dict, platform: str, game: Path | None = None):
     """The mark in the importer metas of repack_marks' textures (PS Vita only)."""
     if platform != 'vita':
         return {}
     from asset_rules import current_text
 
-    marks = repack_marks(exported)
+    marks = repack_marks(exported, game=game)
     out = {}
     for relative, stat in listing(exported / 'Assets').items():
         if stat is None or relative.suffix != '.meta' or relative.with_suffix('').suffix not in ('.png', '.jpg', '.tga'):

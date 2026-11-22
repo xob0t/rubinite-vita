@@ -28,7 +28,7 @@ import re
 from pathlib import Path
 
 from asset_rules import current_text
-from common import WORK, game_data, log, meta_of, stable_meta
+from common import WORK, code_digest, game_data, log, meta_of, stable_meta
 
 # Unity 6 GraphicsFormat -> 2018.2 RenderTextureFormat, (other players, PS Vita).
 COLOR_FORMATS = {
@@ -289,7 +289,8 @@ def _smooth_cache():
 
 def _smooth_key(image: Path, size: int, point: bool):
     st = image.stat()
-    return f'{image.name}|{st.st_size}|{st.st_mtime_ns}|{size}|{int(point)}'
+    recipe = code_digest(_measure_smooth), code_digest(_measure_binary)
+    return f'{image.resolve()}|{st.st_size}|{st.st_mtime_ns}|{size}|{int(point)}|{recipe}'
 
 
 def _measure_smooth(job):
@@ -592,7 +593,7 @@ def perf_overlay(exported: Path, game: Path, overlay: dict, platform: str):
     if platform == 'vita' and build_switches('vita', ('project',)).get('RUB_REPACK', 'on') == 'on':
         import repack_rules
 
-        out.update(repack_rules.repack_overlay(exported, overlay, platform))
+        out.update(repack_rules.repack_overlay(exported, overlay, platform, game_data(game)))
     if build_switches(platform, ('project',)).get('RUB_MAT_KEYWORDS', 'off') == 'on':
         out.update(material_keyword_overlay(exported, game, overlay))
     return out
