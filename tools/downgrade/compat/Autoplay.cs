@@ -1069,6 +1069,11 @@ namespace RubCompat
         void Walk()
         {
             float t = now - phaseSince;
+            if (SpeedRef.On)  // timing: -rub-speedtest, straight runs measured against the player's movement data
+            {
+                stick = SpeedRef.Stick(player, t);
+                return;
+            }
             int leg = (int)(t / 2.5f);
             float y = leg % 2 == 1 ? (leg % 4 == 1 ? 0.4f : -0.4f) : 0f;
             stick = new Vector2(leg % 2 == 0 ? 1f : -1f, y).normalized;
@@ -1744,13 +1749,24 @@ namespace RubCompat
                 string why = null;
                 // enemies teleport by design (Ghost to its puppets, Witch, Guardian): only the arena for them
                 float allowed = smokeSpeed * Mathf.Min(dt, 0.25f) + 3f;
-                if (!arena.Contains((Vector2)pos)) why = "out of the arena";
-                else if (actor == player && seen && moved > allowed)
+                // timing: enemies 4 units more: Ghost's Attack1 waits at player.center + (+-3, +-3) (GhostNode.Attack1.SetReadyPos,
+                // walls not looked at), and the player reaches ~2 units past the camera confiner: 4.75 under it, by design
+                if (!(actor == player ? arena : Grow(arena, 4f)).Contains((Vector2)pos)) why = "out of the arena";
+                // timing: a caught player follows the grabbing boss's catchPoint (BeCatchedAction: MoveToPosition every frame), and
+                // Nestling's GrabAttack flips the boss once mid-grab, so the player jumps across it by design, at any frame rate
+                else if (actor == player && seen && moved > allowed && !Caught(actor))
                     why = "moved " + moved.ToString("F1") + " in a frame (" + (moved / Mathf.Max(dt, 0.001f)).ToString("F0") + " units/s real, unscaled dt " + dt.ToString("F3") + ", over " + allowed.ToString("F1") + ")";
                 if (why == null) continue;
                 SmokeEnd(false, why + " " + Describe(actor, pos, seen ? prev : pos, vel));
                 return;
             }
+        }
+
+        // timing: the player held by a boss's grab (PlayerCore.State.BeCatched)
+        static bool Caught(Component actor)
+        {
+            object state = Get(actor, "state");
+            return state != null && state.ToString() == "BeCatched";
         }
 
         string Describe(Component actor, Vector3 pos, Vector3 prev, Vector2 vel)
@@ -1931,9 +1947,11 @@ namespace RubCompat
             internal int frames, over1, over2, over3;
             internal double sum;
             internal float worst;
+            internal readonly GameSpeed.Window speed = new GameSpeed.Window();  // timing: speed= on RUB_FRAMES
 
             internal void Add(float ms)
             {
+                speed.Add();
                 int bin = ms < 100f ? (int)(ms * 10f) : ms < 2000f ? Fine + (int)((ms - 100f) / 10f) : Fine + Coarse;
                 if (bin < 0) bin = 0;
                 bins[bin]++;
@@ -1951,6 +1969,7 @@ namespace RubCompat
                 frames = over1 = over2 = over3 = 0;
                 sum = 0;
                 worst = 0f;
+                speed.Clear();
             }
 
             // The upper edge of the bin holding the q-th frame (the worst frame for the last bin).
@@ -2027,6 +2046,7 @@ namespace RubCompat
                 line.Append(" worst=").Append(h.worst.ToString("F1", inv))
                     .Append(" over16%=").Append((100.0 * h.over1 / h.frames).ToString("F1", inv))
                     .Append(" over33%=").Append((100.0 * h.over2 / h.frames).ToString("F1", inv));
+                h.speed.Append(line);
             }
             Debug.Log(line.ToString());
         }

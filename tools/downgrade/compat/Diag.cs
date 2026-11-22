@@ -244,9 +244,15 @@ namespace RubCompat
             System.Threading.Interlocked.Exchange(ref frameStartTicks, clock.ElapsedTicks);
         }
 
+        void FixedUpdate()
+        {
+            GameSpeed.Step();
+        }
+
         void Update()
         {
             if (!stallFromRender) MarkFrameStart();
+            GameSpeed.Frame();  // timing: game time against the process clock (GameSpeed.cs)
             if (mute) AudioListener.volume = 0f;  // the game sets it from its sound settings
             if (noVsync)
             {
@@ -621,6 +627,7 @@ namespace RubCompat
             line.Append(" ms=").Append((frameSum / Math.Max(frames, 1)).ToString("F2", Inv));
             line.Append(" worst=").Append(worst.ToString("F1", Inv));
             FrameStats.Beat(line);  // rubinite-autoplay: p50/p95/p99, over16/33/50 of this window (Autoplay.cs)
+            GameSpeed.Beat(line);  // timing: speed= game s per real s at time scale 1, and the clocks (GameSpeed.cs)
             line.Append(" cover=").Append(cover.ToString("F2", Inv));
             line.Append(" gc=").Append(gc - collections);
             line.Append(" heapMB=").Append((GC.GetTotalMemory(false) / 1048576.0).ToString("F1", Inv));
