@@ -275,6 +275,42 @@ partial class DowngradeAssemblies
         return 1;
     }
 
+    // FocusItem (-rub-focus-lite): in Update, the wall check's "% 1" divisor comes from Perf4.FocusWallEvery(); in
+    // SetDistanceWarningArrowAngle, Transform.set_rotation / set_localPosition go through Perf4.SetRotationIfChanged /
+    // SetLocalPositionIfChanged (same arguments: the transform and the value).
+    static int LighterFocusItems(ModuleDefinition module)
+    {
+        TypeDefinition focus = module.GetType("FocusItem");
+        if (focus == null) return 0;
+        Count("type FocusItem", 1);
+        int n = 0;
+        MethodDefinition update = focus.Methods.FirstOrDefault(m => m.Name == "Update" && !m.HasParameters && m.HasBody);
+        if (update != null)
+        {
+            var ins = update.Body.Instructions;
+            for (int i = 0; i + 1 < ins.Count; i++)
+                if (ins[i].OpCode == OpCodes.Ldc_I4_1 && ins[i + 1].OpCode == OpCodes.Rem)
+                {
+                    ins[i].OpCode = OpCodes.Call;
+                    ins[i].Operand = CompatMethod(module, "Perf4", "FocusWallEvery");
+                    n++;
+                }
+        }
+        MethodDefinition arrow = focus.Methods.FirstOrDefault(m => m.Name == "SetDistanceWarningArrowAngle" && m.HasBody);
+        if (arrow != null)
+            foreach (Instruction x in arrow.Body.Instructions)
+            {
+                var called = x.Operand as MethodReference;
+                if (called == null || x.OpCode != OpCodes.Callvirt || called.DeclaringType.FullName != "UnityEngine.Transform") continue;
+                string to = called.Name == "set_rotation" ? "SetRotationIfChanged" : called.Name == "set_localPosition" ? "SetLocalPositionIfChanged" : null;
+                if (to == null) continue;
+                x.OpCode = OpCodes.Call;
+                x.Operand = CompatMethod(module, "Perf4", to);
+                n++;
+            }
+        return n;
+    }
+
     // a generic method the module already calls somewhere (its GenericInstanceMethod), by declaring type and name
     static MethodReference FindCalledGeneric(ModuleDefinition module, string declaringType, string name)
     {

@@ -192,6 +192,8 @@ namespace RubCompat
                 v => Perf4.AbSet("no-keyboard", v), () => Perf4.AbRead("no-keyboard")),
             Switch_("hazard-every", "static hazards' ColliderTrigger Overlap every nth frame: 1-8 (perf4's -rub-hazard-every)",
                 v => Perf4.AbSet("hazard-every", v), () => Perf4.AbRead("hazard-every")),
+            Switch_("focus-lite", "FocusItem: wall check every 4th frame, transform writes only on change: on/off (perf4's -rub-focus-lite)",
+                v => Perf4.AbSet("focus-lite", v), () => Perf4.AbRead("focus-lite")),
             Switch_("burn-idle", "no particle reads in the idle burning debuff: on/off (perf4's -rub-burn-idle)",
                 v => Perf4.AbSet("burn-idle", v), () => Perf4.AbRead("burn-idle")),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",

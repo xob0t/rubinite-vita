@@ -66,6 +66,11 @@ using UnityEngine.SceneManagement;
 //   -rub-hazard-every n      The static hazards' ColliderTrigger (driven by a CombustionTrigger or a NestlingLava: Nestling's 90,
 //                            4.0 ms a frame on the console) run their Collider2D.Overlap on every nth frame, staggered; burning
 //                            builds up over time anyway. Attack triggers keep every frame (rewriter ThrottleHazardTriggers).
+//   -rub-focus-lite on|off   FocusItem.Update (each focus target: 6 in EyesTree's fight, 1.9 ms a frame on the console) raycasts for
+//                            walls on "(frameCount + wallCheckPhase) % 1", every frame (the phase is the Switch build's stagger,
+//                            its interval compiled to 1 here), and its SetDistanceWarningArrowAngle writes a rotation and a
+//                            local position every frame. With on, the wall check runs every 4th frame (staggered by the phase)
+//                            and the two transform writes only when the value changes (rewriter LighterFocusItems).
 // The game's own Switch cuts (IsSwitchRuntime false compiled them out of the PC build; rewriter RestoreSwitchCuts puts
 // them back, class SwitchCuts below decides):
 //   -rub-focus-throttle on|off  (on on the PS Vita) SwitchFocusBarThrottle: each focus item's ring Animator (9 in EyesTree's fight) turned off
@@ -98,6 +103,7 @@ namespace RubCompat
         static float poolBudgetMs;
         internal static bool noKeyboard;
         internal static int hazardEvery = 1;
+        internal static bool focusLite;
         static string fpsMode = "game";
         static int fpsSets;
         internal static bool uiSplit;
@@ -121,6 +127,7 @@ namespace RubCompat
             poolBudgetMs = RubFlags.Number(args, "-rub-pool-spread", 0f);
             noKeyboard = RubFlags.Value(args, "-rub-no-keyboard", "off", "off") == "on";
             hazardEvery = Mathf.Max(1, RubFlags.Int(args, "-rub-hazard-every", 1));
+            focusLite = RubFlags.Value(args, "-rub-focus-lite", "off", "off") == "on";
             uiShare = Mathf.Clamp(RubFlags.Number(args, "-rub-ui-split-share", 30f), 1f, 100f) / 100f;
             if (uiSplit || uiEvery > 0f) Ui.Install();
             physicsEvery = RubFlags.Number(args, "-rub-physics-report", 0f);
@@ -140,7 +147,7 @@ namespace RubCompat
             if (jobs > 0) Jobs(jobs);
             Debug.Log("RUB_PERF4 physics prune " + (prune ? "on" : "off") + ", interpolation " + (noInterp ? "off" : "game") + ", burn idle " + (burnIdle ? "on" : "off") +
                       ", pool spread " + (poolBudgetMs > 0f ? poolBudgetMs.ToString("F0", Inv) + " ms" : "off") +
-                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
+                      ", no keyboard " + (noKeyboard ? "on" : "off") + ", hazard triggers every " + hazardEvery + ", focus lite " + (focusLite ? "on" : "off") + ", iterations " + Physics2D.velocityIterations + "," + Physics2D.positionIterations +
                       ", multithreading " + Physics2D.jobOptions.useMultithreading + (jobs > 0 ? " (" + jobs + " a job)" : "") +
                       ", fixed step " + Time.fixedDeltaTime.ToString("F4", Inv) + ", maximum delta " + Time.maximumDeltaTime.ToString("F3", Inv) +
                       ", queriesHitTriggers " + Physics2D.queriesHitTriggers + ", autoSyncTransforms " + Physics2D.autoSyncTransforms + ", callbacksOnDisable " + Physics2D.callbacksOnDisable);
@@ -239,6 +246,9 @@ namespace RubCompat
                 case "no-keyboard":
                     noKeyboard = on;
                     return true;
+                case "focus-lite":
+                    focusLite = on;
+                    return true;
             }
             return false;
         }
@@ -259,6 +269,8 @@ namespace RubCompat
                     return burnIdle ? "on" : "off";
                 case "no-keyboard":
                     return noKeyboard ? "on" : "off";
+                case "focus-lite":
+                    return focusLite ? "on" : "off";
                 case "hazard-every":
                     return hazardEvery.ToString(Inv);
             }
@@ -335,6 +347,27 @@ namespace RubCompat
             }
             owners.Clear();
             return hazard;
+        }
+
+        // ---- -rub-focus-lite (rewriter LighterFocusItems) ----
+        // FocusItem.Update's wall-check interval (the game's 1)
+        public static int FocusWallEvery()
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            return focusLite ? 4 : 1;
+        }
+
+        // FocusItem.SetDistanceWarningArrowAngle's two transform writes, skipped when the value is the same
+        public static void SetRotationIfChanged(Transform t, Quaternion q)
+        {
+            if (focusLite && t.rotation == q) return;
+            t.rotation = q;
+        }
+
+        public static void SetLocalPositionIfChanged(Transform t, Vector3 v)
+        {
+            if (focusLite && t.localPosition == v) return;
+            t.localPosition = v;
         }
 
         // ---- -rub-pool-spread (rewriter SpreadPoolInit) ----
