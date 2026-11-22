@@ -27,24 +27,28 @@ On the PS Vita (console runs with Diag's `-rub-heartbeat`):
 - A new game's save (GameData and Flags, with their backups) is written to `ux0:data/Rubinite/Release`.
 - A NullReferenceException on the console names the method it came from: the build's null checks raise it with the address of the call (`RUB_NRE site=...` in its message), which `tools/console/nre_sites.py` looks up in the build's symbols, since the PS Vita's stack walk gives managed code no stack.
 
-**Fight load (console).** This table holds the fight numbers: `-rub-autoplay -rub-god` plays each boss for about 2 minutes (see [performance.md](performance.md), "Fight load"). Its columns come from the `RUB_FRAMES fight` line: average, p95, p99, worst, and the share of frames that missed 1 or 2 vsyncs. Measured on the console with the build of 2026-11-21 19:49 (`-rub-mute`). That build adds root motion (the dash, lunges and charges now travel), so the fights play differently from the 18:15 build's; that build's numbers are in brackets and don't compare one to one. Treat the 19:49 rows as suspect: on that build, actors (bosses and the player) are sometimes thrown 88-225 units out of the arena after a dash or dodge in slow motion (emu, 2026-11-21 21:15), so part of each fight may have been played against a boss out of reach.
+**Fight load (console).** This table holds the fight numbers, taken under the measurement protocol ([performance.md](performance.md#measurement-protocol)): `tools/console/runner.py`, the bot fighting (`-rub-autoplay -rub-god -rub-autoplay-seed 1 -rub-mute -rub-heartbeat 5 -rub-phases`), 120 s of fight frames per scene, one boot per scene, from the `RUB_FRAMES scene` line. Build: vita-port acba1e8 (bugs (4)'s arena fix, root motion on), code-only over the 19:49 data, VPK sha256 b2476fba...; measured 22 Nov 00:57-02:02 (work/console-results/crit6-table-a, -b, -c). A row is valid when the boss was within reach 80 % of the fight, its HP fell and no RUB_NRE showed. The target is a steady 30 fps: p95 under 33 ms.
 
-| Scene (fight, bot playing) | fps | ms | p95 ms | p99 ms | worst ms | frames over 16.7 / 33.4 ms | boss HP over the run |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| GhostLevel | 27.9 (25.7) | 35.8 (39.0) | 52.6 (51.8) | | 727 | all / 25 % | 360 to 353 |
-| BeastLevel | 27.4 (27.8) | 36.5 (35.9) | 47.2 (47.0) | 67.8 | 911 | all / 28.5 % | 200 to 145 |
-| NestlingLevel | 21.4 (24.9) | 46.8 (40.2) | 60.7 (55.0) | 91.6 | 3124 | all / 59.8 % | 400 to 317 |
-| EyesTreeLevel | 19.1 (19.9) | 52.3 (50.3) | 68.8 (67.2) | 160 | 1620 | all / 97.3 % | 400 to 256 |
-| PlagueRootLevel | 13.6 (14.1) | 73.5 (70.7) | 130 (120) | 180 | 379 | all / all | body 109 to 81 |
-| NamelessChurch (hub, walking) | (31.8) | (31.4) | (37.6) | | | | |
+| Scene (fight, bot playing) | fps | ms | p50 | p95 ms | p99 ms | worst ms | frames over 33 ms | in reach | boss HP | valid |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GhostLevel | 25.0 | 40.1 | 36.8 | 53.7 | 160 | 677 | 44.9 % | 96 % | 360 to 21 | yes |
+| BeastLevel | 26.0 | 38.5 | 36.5 | 51.0 | 75.6 | 825 | 43.0 % | 100 % | 200 to 41 | yes |
+| NestlingLevel | 24.0 | 41.7 | 39.2 | 58.7 | 88.6 | 618 | 60.6 % | 88 % | 400 to 229 | yes |
+| EyesTreeLevel | 19.7 | 50.9 | 47.9 | 64.7 | 120 | 1595 | 94.4 % | 97 % | 400 to 224 | yes |
+| PlagueRootLevel | 14.6 | 68.6 | 64.5 | 120 | 160 | 385 | 100 % | 93 % | core 5 to 5 | no: the bot's first target is PlagueRootCore (hp 5), the body's HP falls |
+| MasterLevel | 26.5 | 37.7 | 34.8 | 52.6 | 80.8 | 543 | 37.4 % | 100 % | 500 to 362 | yes |
+| WitchLevel | 19.0 | 52.6 | 49.7 | 69.1 | 110 | 729 | 99.1 % | 100 % | 660 to 498 | no: 2 RUB_NRE (site 82acef95, after the Witch's grab attack) |
+| NamelessChurch (hub, walking) | 31.9 | 31.3 | 29.8 | 35.9 | 110 | 812 | 4.2 % | | | yes |
 
-Ghost's row covers only the first minute of the fight: 12 heartbeats added up, because the game froze about a minute in (0 fps, every core idle, no core dump; not seen on the 18:15 build) and the run never printed its `RUB_FRAMES fight` line. The hub's run on the 19:49 build ended before its line was printed. Both are to be rerun.
+No fight reaches the target yet; the hub is closest (p95 35.9). Ghost ran the full 120 s: round 5's freeze (19:49 build) did not come back.
 
-Where the fight's frame goes (`-rub-phases` averaged over the fight beats, ms): Ghost FinishFrameRendering 7.7, scripts' Update 6.0, LateUpdate 3.7, 2D physics 3.6, canvases 3.5; Beast 11.0, Update 5.7, physics 3.8, canvases 2.6; Nestling Update 10.6, Director 13.0 (begin and end), rendering 7.9, physics 6.3; EyesTree rendering 15.2, Update 9.4, physics 6.4, Director 7.0; PlagueRoot 2D PHYSICS 17.3, rendering 16.2, Update 11.2, Director 8.9. No fight holds 30 fps on every frame, let alone 60.
+Where the fight's frame goes (`-rub-phases` over the fight beats, ms): Ghost render 8.5, Update 7.7, 2D physics 4.0, canvases 3.5, LateUpdate 3.4, Director 4.9; Beast render 10.6, Update 6.0, physics 4.4, canvases 3.9; Nestling render 8.0, Update 7.5, physics 6.6, Director 6.7; EyesTree render 15.0, Update 9.8, physics 5.6, Director 7.0; PlagueRoot physics 16.4, render 15.6, Update 11.0, Director 8.1; Master render 10.1, Update 5.6, physics 4.6, canvases 3.1; Witch render 17.1, Update 7.4, physics 5.9, canvases 3.6.
 
-2D physics tests in the Nestling fight (perf3's F1 and F2): `-rub-physics-mt on` leaves the average at 46.8 ms but makes the tail worse (p95 63.7, 83 % of frames over 33 ms) and physics 13.0 ms. `-rub-max-step 0.034` (at most about two 16 ms physics steps a frame) gives 25.3 fps / 39.5 ms, p95 55.0, 45 % over 33 ms, physics 5.2 ms. The cost is that game time runs slow in any frame over 34 ms.
+GPU or CPU (perf5-gpu-split, the GPU at 222 against 166 MHz in the same fight, A B B A): only Nestling slows at 166 MHz (41.8 to 45.0 ms); EyesTree, PlagueRoot, Witch, Beast and Ghost don't (within 1-4 ms, faster or the same), so those fights are bound by the CPU's main thread, not the GPU.
 
-On Vita3K the bot reaches and fights every one of these bosses, and the boss's HP falls: Ghost 360 to 288, Beast 200 to 47 (then held by `-rub-god`), Nestling 400 to 270, EyesTree 400 to 196, and PlagueRoot's body 105 to 63. The emulator's timings don't compare with the console's.
+Master's memory in the fight: free LPDDR 89 MB at the load, 62 MB at the end; CDRAM 12.5 MB, then 0.4 MB.
+
+Older tables (18:15 and 19:49 builds, 21 Nov) were taken while bosses and the player were thrown out of the arena; they are in this file's history.
 
 **Idle, no input.** None of these is a fight number: the player stands (no pad input), so most of them show the boss's opening or the player dying, not a fight played. Fight numbers come from the scripted fight bot (`-rub-autoplay`, the table above). Measured on the console (`-rub-mute -rub-heartbeat 5 -rub-phases`, steady state after the load; ms a frame by `-rub-phases` step) with the builds of 2026-11-21 08:39 and 10:24 (Beast, EyesTree, Witch, Master and the title: 10:24), the first with 2D physics stepping and the game's execution orders; in brackets the build of 04:26 (no physics, before the lock, joystick and main memory changes):
 

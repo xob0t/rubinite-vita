@@ -482,7 +482,10 @@ class Emu(Console):
 
     def launch(self):
         self.ssh(f'vita3k -n {self.n} stop >/dev/null 2>&1; rm -f {self.data}/rub/log.txt', check=True)
-        return self.ssh(f'VITA3K_IMG=vita3k-headless-rw vita3k -n {self.n} vnc {self.title}', timeout=180, check=True)[1]
+        # green's wrapper exits 1 after a good 'vnc' start (its last line is '$g && echo ...' without --gdb): judge the
+        # start by the container running, not by the wrapper's status
+        return self.ssh(f'VITA3K_IMG=vita3k-headless-rw vita3k -n {self.n} vnc {self.title}; '
+                        f'vita3k ps | grep -q "^vita3k-{self.n}\\s"', timeout=180, check=True)[1]
 
     def perf(self, timeout=120):
         return self.ssh('vita3k ps', timeout=timeout)[1]
