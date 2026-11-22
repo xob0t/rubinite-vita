@@ -1626,7 +1626,9 @@ namespace RubCompat
                 string why = null;
                 // enemies teleport by design (Ghost to its puppets, Witch, Guardian): only the arena for them
                 float allowed = smokeSpeed * Mathf.Min(dt, 0.25f) + 3f;
-                if (!arena.Contains((Vector2)pos)) why = "out of the arena";
+                // timing: enemies 4 units more: Ghost's Attack1 waits at player.center + (+-3, +-3) (GhostNode.Attack1.SetReadyPos,
+                // walls not looked at), and the player reaches ~2 units past the camera confiner: 4.75 under it, by design
+                if (!(actor == player ? arena : Grow(arena, 4f)).Contains((Vector2)pos)) why = "out of the arena";
                 // timing: a caught player follows the grabbing boss's catchPoint (BeCatchedAction: MoveToPosition every frame), and
                 // Nestling's GrabAttack flips the boss once mid-grab, so the player jumps across it by design, at any frame rate
                 else if (actor == player && seen && moved > allowed && !Caught(actor))
