@@ -596,6 +596,34 @@ def perf_overlay(exported: Path, game: Path, overlay: dict, platform: str):
         out.update(repack_rules.repack_overlay(exported, overlay, platform, game_data(game)))
     if build_switches(platform, ('project',)).get('RUB_MAT_KEYWORDS', 'off') == 'on':
         out.update(material_keyword_overlay(exported, game, overlay))
+    else:
+        out.update(focus_material_overlay(exported, overlay))
+    return out
+
+
+# playtest (2026-11-22): the material the game's ButtonSelectMaterialChange puts on a focused button's Image (the
+# title menu's buttons, the save slots', the menus' doodle look), with its keywords in the game (m_ValidKeywords,
+# which the export drops), so focus draws as in the game whatever RUB_MAT_KEYWORDS says: one menu material, one
+# AllIn1 variant more (allin1spriteshader has the ATLAS_ON DISTORT_ON one).
+FOCUS_MATERIALS = {'DoodleFluid_LowerAmount': 'ATLAS_ON DISTORT_ON'}
+
+
+def focus_material_overlay(exported: Path, overlay: dict) -> dict:
+    from common import listing
+
+    out = {}
+    for relative, stat in listing(exported / 'Assets').items():
+        if stat is None or relative.suffix != '.mat' or relative.stem not in FOCUS_MATERIALS:
+            continue
+        path = Path('Assets') / relative
+        text = current_text(exported, overlay, path)
+        name = re.search(r'^  m_Name: (.*)$', text, re.MULTILINE)
+        line = re.search(r'^  m_ShaderKeywords: ?(.*)$', text, re.MULTILINE)
+        if not name or name[1].strip() not in FOCUS_MATERIALS or not line or line[1].strip():
+            continue
+        keywords = FOCUS_MATERIALS[name[1].strip()]
+        out[path] = (text[: line.start()] + '  m_ShaderKeywords: ' + keywords + text[line.end() :]).encode('utf-8')
+    log(f'Material keywords: {len(out)} of the {len(FOCUS_MATERIALS)} focus materials given the game keywords')
     return out
 
 
