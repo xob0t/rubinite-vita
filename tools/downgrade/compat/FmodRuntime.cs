@@ -37,6 +37,7 @@ using UnityEngine.SceneManagement;
 // -rub-fmod-cost only the cost.
 // Probes for the Ghost console crash (bugs (5)), both off unless given: -rub-fmod-silent loads the clips as usual but
 // starts no voice; -rub-fmod-noload loads no clip either (no sound at all); -rub-fmod-nostreams loads no streamed clip.
+// -rub-fmod-preload: a level's bank's in-memory clips load with the level (PreloadBank).
 // -rub-fmod-ready: a voice of an in-memory clip starts only once the clip's audio data is Loaded (the Ghost crash
 // came the frame the bow puppet's event started voices, several mid-clip, on clips loaded that same frame).
 // -rub-fmod-stream-gap <s>: for 3D events (never music): an instance started within s seconds of the event's previous
@@ -321,6 +322,7 @@ namespace RubCompat
             Application.quitting += () => Quitting = true;
             SceneManager.sceneUnloaded += scene => SweepClips();
             SceneManager.sceneLoaded += (scene, mode) => KeepOneListener();
+            if (RubFlags.Has(ProbeFiles.Args, "-rub-fmod-preload")) SceneManager.sceneLoaded += (scene, mode) => PreloadBank(scene.name);
             LogVoices = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-log");
             Silent = RubFlags.Has(ProbeFiles.Args, "-rub-fmod-silent");
             StreamGap = RubFlags.Number(ProbeFiles.Args, "-rub-fmod-stream-gap", 0f);
@@ -484,6 +486,9 @@ namespace RubCompat
             }
             foreach (FmodInstance instance in FmodNative.LiveInstances())
                 foreach (int c in EventClips(instance.Event)) needed[c] = true;
+            if (preloadBank != null && SceneManager.GetSceneByName(preloadScene).isLoaded)
+                for (int i = 0; i < clips.Length; i++)
+                    if (Data.clips[i].bank == preloadBank && !Data.clips[i].stream) needed[i] = true;
             int unloaded = 0;
             for (int i = 0; i < clips.Length; i++)
             {
@@ -548,6 +553,31 @@ namespace RubCompat
 
         // A free voice, or the quietest one playing if it is quieter than the sound that wants one; null if none.
         internal static bool Silent, NoLoad, NoStreams;
+
+        // -rub-fmod-preload: as a level loads (behind its loading screen), its bank's in-memory clips load, so the fight
+        // makes no synchronous clip load (bugs (5): Ghost stopped right after a burst of them, mid-fight). The level's
+        // bank is the one its name starts with (GhostLevel: Ghost).
+        static string preloadScene, preloadBank;  // kept loaded by SweepClips while that scene is
+
+        static void PreloadBank(string scene)
+        {
+            string bank = null;
+            foreach (string b in Data.banks)
+                if (b != "Master" && scene.StartsWith(b, StringComparison.Ordinal) && (bank == null || b.Length > bank.Length)) bank = b;
+            if (bank == null) return;
+            preloadScene = scene;
+            preloadBank = bank;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            int loaded = 0;
+            for (int i = 0; i < Data.clips.Length; i++)
+            {
+                FmodClipData c = Data.clips[i];
+                if (c.stream || c.bank != bank || clips[i] != null) continue;
+                Clip(i);
+                loaded++;
+            }
+            Debug.Log("RUB_FMOD preload " + scene + ": " + loaded + " clips of bank " + bank + " in " + watch.ElapsedMilliseconds + " ms");
+        }
         internal static float StreamGap;
         internal static bool WaitLoaded;
         static int notReady;
