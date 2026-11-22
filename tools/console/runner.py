@@ -113,6 +113,16 @@ ENGAGED = {
     '-rub-phases': lambda v: r'RUB_PHASES timing',
     '-rub-autoplay': lambda v: r'RUB_AUTOPLAY start',
 }
+# timing (2026-11-22): game speed. The heartbeats and RUB_FRAMES lines of modules with compat/GameSpeed.cs carry speed=,
+# the game's seconds (the sum of Time.deltaTime) per process-clock second over the frames at time scale 1, and speedS=,
+# those frames' seconds. A scene or A/B set whose speed is off by more than SPEED_TOL (with at least SPEED_MIN_S
+# seconds at time scale 1) is a problem: its frame times are for a game that runs too fast or too slow.
+# A run with a setting that can change the game's speed (SPEED_FLAGS, SPEED_SWITCHES) and no speed= at all (a module
+# from before GameSpeed) is a problem too.
+SPEED_TOL = 0.03
+SPEED_MIN_S = 10.0
+SPEED_FLAGS = {'-rub-fps', '-rub-fixed-step', '-rub-max-step', '-rub-no-vsync', '-rub-physics-cap'}
+SPEED_SWITCHES = {'vsync-count', 'fixed-step', 'max-step'}
 # Flags that take no value (for reading a request's flags as flag/value pairs).
 NO_VALUE = {'-rub-mute', '-rub-god', '-rub-phases', '-rub-no-vsync', '-rub-visible-top', '-rub-input-log', '-rub-directors',
             '-rub-exceptions', '-rub-help', '-rub-bench'}
@@ -482,7 +492,10 @@ class Emu(Console):
 
     def launch(self):
         self.ssh(f'vita3k -n {self.n} stop >/dev/null 2>&1; rm -f {self.data}/rub/log.txt', check=True)
-        return self.ssh(f'VITA3K_IMG=vita3k-headless-rw vita3k -n {self.n} vnc {self.title}', timeout=180, check=True)[1]
+        # green's wrapper exits 1 after a good 'vnc' start (its last line is '$g && echo ...' without --gdb): judge the
+        # start by the container running, not by the wrapper's status
+        return self.ssh(f'VITA3K_IMG=vita3k-headless-rw vita3k -n {self.n} vnc {self.title}; '
+                        f'vita3k ps | grep -q "^vita3k-{self.n}\\s"', timeout=180, check=True)[1]
 
     def perf(self, timeout=120):
         return self.ssh('vita3k ps', timeout=timeout)[1]
@@ -765,6 +778,37 @@ def phases(lines, top=9):
     return {'beats': n, 'total': round(sums.get('total', 0) / n, 1), 'top': [[SHORT.get(k, k), round(v, 1)] for v, k in avg]}
 
 
+def game_speed(lines):
+    """timing: the fight heartbeats' speed= (GameSpeed.cs), weighted by speedS=: mean, lowest and highest beat."""
+    beats = []
+    for line in lines:
+        if 'HEARTBEAT' not in line:
+            continue
+        f = re.search(r'fightFrames=(\d+)', line)
+        m = re.search(r' speed=([\d.]+) speedS=([\d.]+)', line)
+        if m and (not f or int(f.group(1)) > 0) and float(m.group(2)) >= 1.0:
+            beats.append((float(m.group(1)), float(m.group(2))))
+    if not beats:
+        return None
+    weight = sum(w for _, w in beats)
+    return {'beats': len(beats), 's': round(weight, 1), 'mean': round(sum(v * w for v, w in beats) / weight, 3),
+            'min': min(v for v, _ in beats), 'max': max(v for v, _ in beats)}
+
+
+def speed_problem(what, speed, seconds):
+    if speed is None or seconds is None or seconds < SPEED_MIN_S or abs(speed - 1) <= SPEED_TOL:
+        return None
+    return f'{what}: the game runs at {speed:.3f} game s per real s at time scale 1 (over {seconds:.0f} s; allowed 1 +- {SPEED_TOL})'
+
+
+def speed_settings(run):
+    """The run's settings that can change the game's speed."""
+    names = [f for f, _ in pairs(run.get('flags', [])) if f in SPEED_FLAGS]
+    switch = (run.get('ab') or {}).get('switch', '')
+    names += [p.split('=', 1)[0] for p in switch.split('+') if p.split('=', 1)[0] in SPEED_SWITCHES]
+    return names
+
+
 def judge_scene(scene, lines, run, index=None):
     """One scene's numbers and checks."""
     out = {'scene': scene, 'problems': []}
@@ -786,6 +830,7 @@ def judge_scene(scene, lines, run, index=None):
     out['nre'] = sum(1 for l in lines if 'RUB_NRE' in l)
     out['fightq'] = fight_quality(lines, scene)
     out['phases'] = phases(lines)
+    out['speed'] = game_speed(lines)
     mem = [l.split('RUB_SCENES mem ', 1)[1] for l in lines if 'RUB_SCENES mem ' in l]
     if mem:
         out['memory'] = mem
@@ -815,6 +860,22 @@ def judge_scene(scene, lines, run, index=None):
         out['problems'].append('no RUB_AUTOPLAY walk lines in the scene')
     if out['nre']:
         out['problems'].append(f'{out["nre"]} RUB_NRE lines')
+    # timing: the game's speed, from the scene's RUB_FRAMES (its fight frames), else the fight heartbeats
+    sp = out['speed']
+    problem = None
+    if f and 'speed' in f:
+        problem = speed_problem('game speed', f['speed'], f.get('speedS'))
+    elif sp:
+        problem = speed_problem('game speed (fight heartbeats)', sp['mean'], sp['s'])
+    elif speed_settings(run):
+        out['problems'].append(f'no speed= in the log (a module from before timing\'s GameSpeed): {", ".join(speed_settings(run))} '
+                               'can change the game\'s speed, unchecked')
+    if problem:
+        out['problems'].append(problem)
+    for set_, a in sorted(out.get('ab', {}).items()):
+        problem = speed_problem(f'A/B set {set_} ({a["values"]})', a.get('speed'), a.get('speedS'))
+        if problem:
+            out['problems'].append(problem)
     if run.get('ab'):
         ab = out.get('ab', {})
         if not all(ab.get(s, {}).get('segs', 0) >= 1 for s in 'AB'):
@@ -902,26 +963,31 @@ def report(request, records, folder, target_name, started=None, build=None, outp
           f'Ended {result["ended"]}. Valid: {"yes" if result["valid"] else "NO"}.', '']
     if request.get('note'):
         md += [request['note'], '']
-    md += ['| run | scene | fight s | fps | ms | p50 | p95 | p99 | worst | over33 % | in reach | target HP | valid |',
-           '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+    md += ['| run | scene | fight s | fps | ms | p50 | p95 | p99 | worst | over33 % | in reach | target HP | game speed | valid |',
+           '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for r in judged:
         for s in r['scenes']:
             f, q = s.get('frames', {}), s['fightq']
             hp = f'{q["hp_start"]:.0f} -> {q["hp_min"]:.0f}' if q.get('beats') else ''
+            sp = s.get('speed') or {}
+            speed = f.get('speed', sp.get('mean', ''))
+            if sp:
+                speed = f'{speed} (beats {sp["min"]}-{sp["max"]})'
             md.append(f'| {r["name"]} | {s["scene"]} | {f.get("s", "")} | {f.get("fps", "")} | {f.get("ms", "")} | {f.get("p50", "")} | '
                       f'{f.get("p95", "")} | {f.get("p99", "")} | {f.get("worst", "")} | {f.get("over33%", "")} | '
-                      f'{str(q.get("near_pct", "")) + " %" if q.get("beats") else ""} | {hp} | {"yes" if not s["problems"] else "NO"} |')
+                      f'{str(q.get("near_pct", "")) + " %" if q.get("beats") else ""} | {hp} | {speed} | {"yes" if not s["problems"] else "NO"} |')
     if any(s.get('ab') for r in judged for s in r['scenes']):
         md += ['', 'A/B in the same session (engaged segments only; order A B B A):', '',
-               '| run | scene | set | values | segs | fps | ms | p50 | p95 | p99 | worst |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+               '| run | scene | set | values | segs | fps | ms | p50 | p95 | p99 | worst | game speed |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
         for r in judged:
             for s in r['scenes']:
                 for set_, a in sorted(s.get('ab', {}).items()):
                     md.append(f'| {r["name"]} | {s["scene"]} | {set_} | {a["values"]} | {a["segs"]} | {a.get("fps", "")} | {a.get("ms", "")} | '
-                              f'{a.get("p50", "")} | {a.get("p95", "")} | {a.get("p99", "")} | {a.get("worst", "")} |')
+                              f'{a.get("p50", "")} | {a.get("p95", "")} | {a.get("p99", "")} | {a.get("worst", "")} | {a.get("speed", "")} |')
                 segs = s.get('ab_segments', [])
                 if segs:
-                    md.append('| | | per segment | ' + ' '.join(f'{g["seg"]}{g["set"]}:{g.get("ms", "-")}{"" if g["engaged"] else "(not engaged)"}' for g in segs) + ' | | | | | | | |')
+                    md.append(f'| | | per segment | ' + ' '.join(f'{g["seg"]}{g["set"]}:{g.get("ms", "-")}' + (f'@{g["speed"]}' if 'speed' in g else '') +
+                                                               ('' if g['engaged'] else '(not engaged)') for g in segs) + ' | | | | | | | | |')
     wanted = request.get('summaries', [])
     if 'phases' in wanted:
         md += ['', 'RUB_PHASES over the fight beats (ms a frame):', '']
@@ -971,7 +1037,8 @@ def headline(result):
 
 
 def smoke_problems(log: Path):
-    """The fight checks on a Vita3K log (no timing): no NRE, the bot fought, the target in reach, its HP fell."""
+    """The fight checks on a Vita3K log (no timing): no NRE, the bot fought, the target in reach, its HP fell. No game-speed
+    check: Vita3K's 3-10 fps frames pass maximumDeltaTime (0.333 s), which Unity clamps, so its game runs a few % slow."""
     lines = log.read_text(encoding='utf-8', errors='replace').splitlines()
     problems = [line.split(' ', 1)[-1][:160] for line in game_errors(lines)]
     if any('RUB_SCENES load-timeout ' in line for line in lines):

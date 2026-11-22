@@ -73,6 +73,7 @@ Results from two requests are on two builds unless their `build` is the same.
 6. Checks for a frame summary of each requested scene, load and scene timeouts, and enough measured frames.
    Fight runs verify the target was in reach (< 10) for at least 80 % of the fight and compare each target's HP with its own starting HP.
    The log must be free of game errors and show that the requested flags and A/B sets took effect.
+   The game's speed too (timing, `compat/GameSpeed.cs`): the scene's and each A/B set's `speed=` (game seconds per real second at time scale 1) within 1 +- 0.03, and `speed=` present at all when the run has a setting that can change it ([performance.md](performance.md#measurement-protocol), rule 9). The tables get a game speed column.
    A run that fails a check is marked invalid in the table, with the reason; it is kept, not rerun.
 7. Writes `work/console-results/<name>.md` (the fight table, the A/B table with each segment, phases, memory, the problems) and `<name>.json` (the same, for scripts), moves the request to `work/console-queue/done/`, and appends one Log line: `runner: <name> (<requester>) on the console: <valid>/<runs> runs valid; <scene ms p95, A=, B=>; <results path>`.
 8. After the queue, if a module was on the console, syncs `builds/` back for the user (`--no-sync-back` to leave it).

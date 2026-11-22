@@ -49,6 +49,11 @@ using UnityEngine.SceneManagement;
 //                         state, root motion, timeScale and deltaTime, and the
 //                         app quits. So does an exception or RUB_NRE once armed, and a fight that never starts in
 //                         secs + 150 s. 'RUB_SMOKE PASS' after secs of fight. tools/console/smoke.sh runs several.
+// -rub-autoplay-walk-in   fight and monkey walk to the fight's sensor instead of the default warp: once the level's
+//                         walk-in cutscene hands her back, the player is put inside the sensor that starts the
+//                         fight ('RUB_AUTOPLAY warp <from> -> <to> <sensor>'), so the boss's cutscene and the fight
+//                         start within seconds; cutscenes are skipped the game's way (Start held over 1 s). The first
+//                         Fight line says how long after the scene load it came.
 // -rub-autoplay-seed <n>  the schedule's seed (default 1): same seed, same sequence of decisions.
 // -rub-god                so a long run stays in the fight (checked 10 times a second, by reflection): the level's own
 //                         'can die' switch is off (LevelManager.enableDead's GameObject, which the game turns off in
@@ -73,7 +78,7 @@ namespace RubCompat
     public class Autoplay : MonoBehaviour
     {
         // Unity's PS Vita buttons as the native device reads them (KeyCode.JoystickButton0 + n).
-        const int Cross = 0, Circle = 1, Square = 2, Triangle = 3, L = 4, R = 5, Up = 8;
+        const int Cross = 0, Circle = 1, Square = 2, Triangle = 3, L = 4, R = 5, Start = 7, Up = 8;
         const int JoystickButton0 = 330;
         static readonly string[] EventNames = { "attack", "dash", "dodge", "aim", "shoot", "crit", "heal", "move", "skip", "god", "bossfloor", "talk", "perfect", "threat" };
         const int EvAttack = 0, EvDash = 1, EvDodge = 2, EvAim = 3, EvShoot = 4, EvCrit = 5, EvHeal = 6, EvMove = 7, EvSkip = 8, EvGod = 9, EvBossFloor = 10,
@@ -94,7 +99,7 @@ namespace RubCompat
         enum Mode { Fight, Walk, Tutorial, Monkey }
 
         internal static bool InFight;    // fighting a live target now (FrameStats' fight frames)
-        static bool active, god, win, careful, smoke;
+        static bool active, god, win, careful, smoke, warpOn;
         static float smokeSecs = 90f, smokeSpeed = 60f;
         static Mode mode;
         static int buttons;              // the bot's buttons this frame, bit n = JoystickButton0 + n
@@ -114,6 +119,7 @@ namespace RubCompat
             smokeSpeed = RubFlags.Number(args, "-rub-smoke-speed", 60f);
             if (smoke) Application.logMessageReceived += SmokeLog;
             win = RubFlags.Has(args, "-rub-autoplay-win") || pattern == "win";
+            warpOn = (mode == Mode.Fight || mode == Mode.Monkey) && !RubFlags.Has(args, "-rub-autoplay-walk-in");
             careful = win || mode == Mode.Tutorial;
             bool godAsked = RubFlags.Has(args, "-rub-god");
             god = godAsked && !win && mode != Mode.Tutorial;
@@ -124,7 +130,7 @@ namespace RubCompat
             bot = go.AddComponent<Autoplay>();
             bot.rng = new System.Random(seed);
             Debug.Log("RUB_AUTOPLAY start pattern=" + mode.ToString().ToLowerInvariant() + " win=" + (win ? 1 : 0) + " seed=" + seed + " god=" + (god ? 1 : 0) +
-                      (smoke ? " smoke=" + smokeSecs + "s speed=" + smokeSpeed : "") +
+                      (smoke ? " smoke=" + smokeSecs + "s speed=" + smokeSpeed : "") + " warp=" + (warpOn ? 1 : 0) +
                       (godAsked && !god ? " (-rub-god ignored: " + (win ? "-rub-autoplay-win" : "tutorial") + ")" : "") +
                       (pattern != "fight" && pattern != "walk" && pattern != "tutorial" && pattern != "win" && pattern != "monkey" ? " (unknown pattern '" + pattern + "': fight)" : ""));
         }
@@ -366,7 +372,9 @@ namespace RubCompat
             if (next != phase)
             {
                 Debug.Log("RUB_AUTOPLAY phase " + phase + " -> " + next + " at " + T() + " scene=" + sceneName +
-                          (next == Phase.Fight ? " target=" + targetName + " hp=" + targetHP.ToString("F0") : ""));
+                          (next == Phase.Fight ? " target=" + targetName + " hp=" + targetHP.ToString("F0") : "") +
+                          (next == Phase.Fight && !firstFightLogged ? " first fight " + (now - sceneSince).ToString("F1") + " s after the scene load" : ""));
+                if (next == Phase.Fight) firstFightLogged = true;
                 if (next == Phase.Hub) Debug.Log("RUB_AUTOPLAY tutorial reached the hub (" + HubScene + ") at " + T());
                 phase = next;
                 phaseSince = now;
@@ -374,6 +382,7 @@ namespace RubCompat
                 nextDodge = now + Range(2f, 4f);
             }
             InFight = phase == Phase.Fight || phase == Phase.Walk || (phase == Phase.Tutorial && lesson >= 0);  // walk: the walking frames count as the 'fight' total
+            if (warpOn) SkipCutscene();
             if (mode == Mode.Monkey)
             {
                 if (player != null || levelNoPlayer) Monkey();
@@ -431,8 +440,12 @@ namespace RubCompat
             if (scene != sceneName)
             {
                 sceneName = scene;
-                triggersLogged = false;  // the next scene's sensors
-                sensors.Clear();
+                sceneSince = now;
+                firstFightLogged = false;
+                triggersLogged = false;  // the next scene's sensors (a -rub-scenes sequence: round 1 kept the first
+                sensors.Clear();         // scene's, and walked Ghost into a wall instead of to its sensor)
+                nextExploreLog = 0f;
+                warped.Clear();
                 tutorial = null;
                 nextTutorialScan = 0f;
                 tutorialEnded = tutorialEndLogged = false;
@@ -506,6 +519,7 @@ namespace RubCompat
                     Vector2 goal;
                     if (ExploreGoal(out goal)) SteerTo(goal, null);
                     else Sweep();
+                    Warp();
                 }
                 if (target != null) ReadTarget(attr);
                 ReadBoss();
@@ -853,12 +867,14 @@ namespace RubCompat
         bool ExploreGoal(out Vector2 goal)
         {
             Vector2 at = player.transform.position;
+            goalSensor = null;
             for (int i = 0; i < sensors.Count; i++)
             {
                 Collider2D c = sensors[i];
                 if (c == null || !c.isActiveAndEnabled) continue;
                 if (c.OverlapPoint(at) || c.bounds.Contains(new Vector3(at.x, at.y, c.bounds.center.z))) continue;  // inside: next
                 goal = c.bounds.center;
+                goalSensor = c;
                 SetGoal("sensor " + (c.transform.parent == null ? "" : c.transform.parent.name + "/") + c.name);
                 return true;
             }
@@ -877,6 +893,108 @@ namespace RubCompat
             goal = at;
             SetGoal("sweep");
             return false;
+        }
+
+        // Fight load (fight, monkey; not with -rub-autoplay-walk-in): once the walk-in cutscene hands her back, straight
+        // into the sensor that starts the fight (Ghost's KnightAppearCutscene, Queen's, PlagueRoot's), at a spot in it
+        // no solid collider covers: the walk took minutes of console time (Ghost: 60 % of a run, or forever).
+        Collider2D goalSensor;
+        readonly List<int> warped = new List<int>();
+        float sceneSince;
+        bool firstFightLogged;
+
+        void Warp()
+        {
+            if (!warpOn || goalSensor == null || phase != Phase.Explore || now - phaseSince < 0.5f || cutscene || !canMove) return;
+            int id = goalSensor.GetInstanceID();
+            if (warped.Contains(id)) return;
+            warped.Add(id);
+            Vector2 from = player.transform.position;
+            Bounds b = goalSensor.bounds;
+            Vector2 to = b.center;
+            bool found = false;
+            // the centre, then towards her along the line, then a grid over the sensor
+            for (int k = 0; k <= 10 && !found; k++)
+            {
+                Vector2 p = Vector2.Lerp(b.center, from, k * 0.08f);
+                if (goalSensor.OverlapPoint(p) && Clear(p)) { to = p; found = true; }
+            }
+            for (int i = 1; i < 6 && !found; i++)
+                for (int j = 1; j < 6 && !found; j++)
+                {
+                    var p = new Vector2(b.min.x + b.size.x * i / 6f, b.min.y + b.size.y * j / 6f);
+                    if (goalSensor.OverlapPoint(p) && Clear(p)) { to = p; found = true; }
+                }
+            var body = player.GetComponent<Rigidbody2D>();
+            if (body != null) body.position = to;
+            player.transform.position = new Vector3(to.x, to.y, player.transform.position.z);
+            Debug.Log("RUB_AUTOPLAY warp " + from.ToString("F1") + " -> " + to.ToString("F1") + " " + Hierarchy.Full(goalSensor.transform) +
+                      (found ? "" : " (no clear spot: its centre)") + " at " + T() + ", " + (now - sceneSince).ToString("F1") + " s after the scene load");
+        }
+
+        // No solid collider (not hers, not a trigger) within 0.35 units of p.
+        bool Clear(Vector2 p)
+        {
+            foreach (Collider2D c in Physics2D.OverlapCircleAll(p, 0.35f))
+            {
+                if (c == null || c.isTrigger || c.transform.IsChildOf(player.transform)) continue;
+                if (c.attachedRigidbody != null && c.attachedRigidbody.transform.IsChildOf(player.transform)) continue;
+                return false;
+            }
+            return true;
+        }
+
+        // Fight load also skips cutscenes the game's own way (SkipCheck: Option, Start on the PS Vita, held over 1 s
+        // after a release): Start held 1.3 s, released 0.3 s, while the game is in cutscene mode. A pause menu
+        // that opens anyway outside a cutscene is closed with Circle (Back).
+        static Member mcInstance, mcCurrent;
+        float skipCycleStart = -1f, nextMenuClose;
+        bool skipGaveUp;
+        int skips;
+
+        void SkipCutscene()
+        {
+            bool inCutscene = cutscene || levelNoPlayer;
+            if (mcInstance == null)
+            {
+                Type menuCore = FindType("MenuCore");
+                mcInstance = Member.Find(menuCore, "Instance");
+                mcCurrent = Member.Find(menuCore, "currentMenu");
+            }
+            object core = mcInstance == null ? null : mcInstance.Get(null);
+            var menu = core == null || mcCurrent == null ? null : mcCurrent.Get(core) as UnityEngine.Object;
+            if (inCutscene)
+            {
+                // not while a dialogue (any menu) is open: the skip force-ends it (SkipCheck.EndDialogueSystemInMenuStack)
+                // and Cult's priest cutscene then ran 61-112 s instead of 22; the Cross presses page dialogues
+                if (menu != null)
+                {
+                    skipCycleStart = -1f;
+                    return;
+                }
+                if (skipCycleStart < 0f) skipCycleStart = now;
+                // a cutscene the skip doesn't end in 8 s (Cult's PritestAppearOpeningCutScene ran 112 s under it,
+                // 24 s without): plain presses for the rest of it
+                if (now - skipCycleStart > 8f)
+                {
+                    if (!skipGaveUp) Debug.Log("RUB_AUTOPLAY cutscene skip gave up after 8 s at " + T() + " scene=" + sceneName);
+                    skipGaveUp = true;
+                    return;
+                }
+                float t = Mathf.Repeat(now - skipCycleStart, 1.6f);
+                if (t < 1.3f) hold[Start] = true;
+                else if (t - 1.3f < Time.unscaledDeltaTime * 1.5f) skips++;
+                return;
+            }
+            skipCycleStart = -1f;
+            skipGaveUp = false;
+            if (player == null || now < nextMenuClose) return;
+            if (menu != null && menu.GetType().Name == "Option")  // the pause menu (MenuCore opens it on a Start press outside cutscenes)
+            {
+                nextMenuClose = now + 1f;
+                Tap(Circle, -1);
+                Debug.Log("RUB_AUTOPLAY closed the pause menu " + menu.name + " (a Start press as a cutscene ended) at " + T());
+            }
         }
 
         void SetGoal(string name)
@@ -951,6 +1069,11 @@ namespace RubCompat
         void Walk()
         {
             float t = now - phaseSince;
+            if (SpeedRef.On)  // timing: -rub-speedtest, straight runs measured against the player's movement data
+            {
+                stick = SpeedRef.Stick(player, t);
+                return;
+            }
             int leg = (int)(t / 2.5f);
             float y = leg % 2 == 1 ? (leg % 4 == 1 ? 0.4f : -0.4f) : 0f;
             stick = new Vector2(leg % 2 == 0 ? 1f : -1f, y).normalized;
@@ -1626,13 +1749,24 @@ namespace RubCompat
                 string why = null;
                 // enemies teleport by design (Ghost to its puppets, Witch, Guardian): only the arena for them
                 float allowed = smokeSpeed * Mathf.Min(dt, 0.25f) + 3f;
-                if (!arena.Contains((Vector2)pos)) why = "out of the arena";
-                else if (actor == player && seen && moved > allowed)
+                // timing: enemies 4 units more: Ghost's Attack1 waits at player.center + (+-3, +-3) (GhostNode.Attack1.SetReadyPos,
+                // walls not looked at), and the player reaches ~2 units past the camera confiner: 4.75 under it, by design
+                if (!(actor == player ? arena : Grow(arena, 4f)).Contains((Vector2)pos)) why = "out of the arena";
+                // timing: a caught player follows the grabbing boss's catchPoint (BeCatchedAction: MoveToPosition every frame), and
+                // Nestling's GrabAttack flips the boss once mid-grab, so the player jumps across it by design, at any frame rate
+                else if (actor == player && seen && moved > allowed && !Caught(actor))
                     why = "moved " + moved.ToString("F1") + " in a frame (" + (moved / Mathf.Max(dt, 0.001f)).ToString("F0") + " units/s real, unscaled dt " + dt.ToString("F3") + ", over " + allowed.ToString("F1") + ")";
                 if (why == null) continue;
                 SmokeEnd(false, why + " " + Describe(actor, pos, seen ? prev : pos, vel));
                 return;
             }
+        }
+
+        // timing: the player held by a boss's grab (PlayerCore.State.BeCatched)
+        static bool Caught(Component actor)
+        {
+            object state = Get(actor, "state");
+            return state != null && state.ToString() == "BeCatched";
         }
 
         string Describe(Component actor, Vector3 pos, Vector3 prev, Vector2 vel)
@@ -1813,9 +1947,11 @@ namespace RubCompat
             internal int frames, over1, over2, over3;
             internal double sum;
             internal float worst;
+            internal readonly GameSpeed.Window speed = new GameSpeed.Window();  // timing: speed= on RUB_FRAMES
 
             internal void Add(float ms)
             {
+                speed.Add();
                 int bin = ms < 100f ? (int)(ms * 10f) : ms < 2000f ? Fine + (int)((ms - 100f) / 10f) : Fine + Coarse;
                 if (bin < 0) bin = 0;
                 bins[bin]++;
@@ -1833,6 +1969,7 @@ namespace RubCompat
                 frames = over1 = over2 = over3 = 0;
                 sum = 0;
                 worst = 0f;
+                speed.Clear();
             }
 
             // The upper edge of the bin holding the q-th frame (the worst frame for the last bin).
@@ -1909,6 +2046,7 @@ namespace RubCompat
                 line.Append(" worst=").Append(h.worst.ToString("F1", inv))
                     .Append(" over16%=").Append((100.0 * h.over1 / h.frames).ToString("F1", inv))
                     .Append(" over33%=").Append((100.0 * h.over2 / h.frames).ToString("F1", inv));
+                h.speed.Append(line);
             }
             Debug.Log(line.ToString());
         }
