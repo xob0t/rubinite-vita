@@ -183,6 +183,13 @@ namespace RubCompat
                 v => Perf5.SetResolution(v), () => Perf5.ReadResolution()),
             Switch_("mask-scale", "the screen masks' size cap (LightingMap or -rub-mask-scale's names): game or a share of the screen (perf5)",
                 v => Perf5.SetMaskScale(v), () => Perf5.ReadMaskScale()),
+            // perf4 (compat/Perf4.cs AbSet/AbRead): the game's Switch Animator cuts and the idle burning debuff's particle reads
+            Switch_("focus-throttle", "the game's Switch focus-ring throttle, SwitchFocusBarThrottle.Enabled: on/off (perf4)",
+                v => Perf4.AbSet("focus-throttle", v), () => Perf4.AbRead("focus-throttle")),
+            Switch_("idle-sleep", "the game's Switch TreeRoot idle sleep, SwitchAnimatorIdleSleep.GlobalEnabled: on/off (perf4)",
+                v => Perf4.AbSet("idle-sleep", v), () => Perf4.AbRead("idle-sleep")),
+            Switch_("burn-idle", "no particle reads in the idle burning debuff: on/off (perf4's -rub-burn-idle)",
+                v => Perf4.AbSet("burn-idle", v), () => Perf4.AbRead("burn-idle")),
             Switch_("vsync-count", "QualitySettings.vSyncCount: 0, 1 or 2 (the game's HalfVSync is 2; refused with -rub-no-vsync)",
                 v => { int n; if (!Whole(v, out n) || n < 0 || n > 2) return false; QualitySettings.vSyncCount = n; return true; },
                 () => QualitySettings.vSyncCount.ToString(Inv)),

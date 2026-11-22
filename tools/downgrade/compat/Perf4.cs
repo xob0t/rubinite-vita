@@ -162,6 +162,73 @@ namespace RubCompat
 
         static int movedFrame = -1;
 
+        // ---- -rub-ab run-time switches (compat/MultiRun.cs lists them): focus-throttle, idle-sleep, burn-idle ----
+
+        static System.Type FindType(string name)
+        {
+            foreach (Assembly a in System.AppDomain.CurrentDomain.GetAssemblies())
+            {
+                System.Type t = a.GetType(name);
+                if (t != null) return t;
+            }
+            return null;
+        }
+
+        static PropertyInfo GameStatic(string type, string property)
+        {
+            System.Type t = FindType(type);
+            return t == null ? null : t.GetProperty(property, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        }
+
+        // focus-throttle: the game's SwitchFocusBarThrottle.Enabled (each throttle takes its ring over or releases it in its
+        // LateUpdate; throttles are attached as focus items start, so on works only where they were attached: -rub-focus-throttle on,
+        // the PS Vita default). idle-sleep: SwitchAnimatorIdleSleep.GlobalEnabled (off wakes every sleeping part) and ours.
+        // burn-idle: Perf4's flag, read on every call.
+        public static bool AbSet(string name, string value)
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            if (value != "on" && value != "off") return false;
+            bool on = value == "on";
+            PropertyInfo p;
+            switch (name)
+            {
+                case "focus-throttle":
+                    p = GameStatic("SwitchFocusBarThrottle", "Enabled");
+                    if (p == null) return false;
+                    p.SetValue(null, on, null);
+                    SwitchCuts.focusThrottle = on;
+                    return true;
+                case "idle-sleep":
+                    p = GameStatic("SwitchAnimatorIdleSleep", "GlobalEnabled");
+                    if (p == null) return false;
+                    SwitchCuts.idleSleep = on;
+                    p.SetValue(null, on, null);
+                    return true;
+                case "burn-idle":
+                    burnIdle = on;
+                    return true;
+            }
+            return false;
+        }
+
+        public static string AbRead(string name)
+        {
+            if (!installed) Install(ProbeFiles.Args);
+            PropertyInfo p;
+            switch (name)
+            {
+                case "focus-throttle":
+                    p = GameStatic("SwitchFocusBarThrottle", "Enabled");
+                    return p != null && (bool)p.GetValue(null, null) && SwitchCuts.focusThrottle ? "on" : "off";
+                case "idle-sleep":
+                    p = GameStatic("SwitchAnimatorIdleSleep", "GlobalEnabled");
+                    return p != null && (bool)p.GetValue(null, null) && SwitchCuts.idleSleep ? "on" : "off";
+                case "burn-idle":
+                    return burnIdle ? "on" : "off";
+            }
+            return "?";
+        }
+
         // -rub-burn-idle (rewriter RouteBurnParticles): Combustion_Debuff's ParticleSystem.isPlaying / particleCount
         public static bool BurnPlaying(ParticleSystem ps)
         {
@@ -755,7 +822,8 @@ namespace RubCompat
     // (rewriter/Perf4.cs RestoreSwitchCuts) behind these flags (compat side; Perf4.Install reads them).
     public static class SwitchCuts
     {
-        static bool installed, focusThrottle, idleSleep;
+        static bool installed;
+        internal static bool focusThrottle, idleSleep;
         static int maskEvery;  // 0: off; -1: each component's own switchUpdateInterval (the Switch's); n: every n frames
         static int slept;
 
