@@ -949,6 +949,7 @@ namespace RubCompat
         // that opens anyway outside a cutscene is closed with Circle (Back).
         static Member mcInstance, mcCurrent;
         float skipCycleStart = -1f, nextMenuClose;
+        bool skipGaveUp;
         int skips;
 
         void SkipCutscene()
@@ -957,12 +958,21 @@ namespace RubCompat
             if (inCutscene)
             {
                 if (skipCycleStart < 0f) skipCycleStart = now;
+                // a cutscene the skip doesn't end in 8 s (Cult's PritestAppearOpeningCutScene ran 112 s under it,
+                // 24 s without): plain presses for the rest of it
+                if (now - skipCycleStart > 8f)
+                {
+                    if (!skipGaveUp) Debug.Log("RUB_AUTOPLAY cutscene skip gave up after 8 s at " + T() + " scene=" + sceneName);
+                    skipGaveUp = true;
+                    return;
+                }
                 float t = Mathf.Repeat(now - skipCycleStart, 1.6f);
                 if (t < 1.3f) hold[Start] = true;
                 else if (t - 1.3f < Time.unscaledDeltaTime * 1.5f) skips++;
                 return;
             }
             skipCycleStart = -1f;
+            skipGaveUp = false;
             if (player == null || now < nextMenuClose) return;
             if (mcInstance == null)
             {
