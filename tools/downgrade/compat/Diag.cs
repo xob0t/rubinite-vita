@@ -102,6 +102,7 @@ namespace RubCompat
             Guard("Render", Render.Install);  // render: -rub-static-sprites, -rub-grass-share, -rub-layout-filter, -rub-dark-fold, -rub-render-census (Render.cs)
             Guard("Threads", Threads.Install);  // render: -rub-threads, -rub-physics-mt (Threads.cs)
             Guard("Perf3", Perf3.Install);  // perf3: -rub-fire, -rub-grass-merge, -rub-hide, probes (Perf3.cs)
+            Guard("Perf4", Perf4.Install);  // perf4: -rub-physics-prune, -rub-physics-iter, -rub-physics-mt-jobs, probes (Perf4.cs); after Threads
             Guard("Bugs", Bugs.Install);  // rubinite-bugs: -rub-root-motion, playtest probes (Bugs.cs)
             Guard("Autoplay", Autoplay.Install);  // rubinite-autoplay: -rub-autoplay, -rub-god (Autoplay.cs)
             Guard("MultiRun", MultiRun.Install);  // infra2: -rub-scenes, -rub-ab (MultiRun.cs)

@@ -234,7 +234,10 @@ partial class DowngradeAssemblies
         new[] { "_2dxFX_GrassFX", "Update" }, new[] { "BrokenExplosion", "Update" }, new[] { "ColliderTrigger", "Update" },
         new[] { "AroundPoint", "Update" }, new[] { "BezierPoint", "Update" }, new[] { "NestlingLavas", "Update" },
         new[] { "VariableString", "Update" }, new[] { "VariableInt", "Update" }, new[] { "VariableBool", "Update" },
-        new[] { "BlendModes.BlendModeEffect", "LateUpdate" }, new[] { "ParallaxObject", "LateUpdate" },
+        // perf4: not ParallaxObject: the game runs its LateUpdate at execution order 10800 (after the camera moves; its
+        // MonoScript's m_ExecutionOrder, exec_order.py), which a hub at order 0 would lose (perf3 found it); the only one of
+        // these classes with an order
+        new[] { "BlendModes.BlendModeEffect", "LateUpdate" },
         new[] { "CanvasIdleDisabler", "LateUpdate" },
     };
 
