@@ -236,6 +236,8 @@ It refuses in two cases:
 
 For a folder built before build records, pass its data commit with `--data-commit`.
 An existing build record takes precedence.
+New snapshot data builds also record a fingerprint of the translated project's linker inputs.
+A code-only build over that data requires those inputs to match.
 The source check in `--check-only` runs without building, so the serialized layout and switches are checked during the actual code-only build.
 `--assume-code <path>` counts one file as code after you've read its diff; the line in the Log and the record say so.
 `--out` builds into another folder.

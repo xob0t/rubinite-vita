@@ -162,6 +162,8 @@ def code_only_check(args, commit, folder):
     if record.get('data_build_in_progress'):
         sys.exit(f'{folder} has an unfinished data build: build it in full')
     data = record.get('data')
+    if data and (expected := data.get('project_link_inputs')) and expected != project_link_inputs():
+        sys.exit('The shared translated project differs from the data build; it supplies the linker inputs')
     data_commit = (data or {}).get('commit') or args.data_commit
     if not data_commit:
         sys.exit(f'{folder} has no {stages.RECORD} (built before the records): name its data commit with '
@@ -185,6 +187,20 @@ def code_only_check(args, commit, folder):
         sys.exit('Code-only build refused: these feed the data, so a full build is needed:\n  '
                  + '\n  '.join(f'{p}{f" ({d})" if d else ""}' for p, d in blocking))  # fmt: skip
     return data_commit, [p for p in assumed if any(p == c[0] for c in changes)]
+
+
+def project_link_inputs(project=None):
+    """Fingerprint project files the IL2CPP linker reads again during a code-only build."""
+    assets = (project or common.project_folder(common.TARGET, 'vita')) / 'Assets'
+    if not assets.is_dir():
+        sys.exit(f'{assets} is missing: restore the translated project')
+    suffixes = {'.unity', '.prefab', '.asset', '.controller', '.anim', '.playable', '.dll'}
+    digest = hashlib.sha256()
+    for path in sorted(assets.rglob('*')):
+        if (path.suffix in suffixes or path.name == 'link.xml' or path.name.endswith('.dll.meta')) and path.is_file():
+            digest.update(path.relative_to(assets).as_posix().encode('utf-8') + b'\0')
+            digest.update(sha256(path).encode('ascii'))
+    return digest.hexdigest()
 
 
 def copy_base(base, out):
@@ -326,6 +342,10 @@ def build(args):
                 detach_shared_files(out)
                 stages.write_record(out, {'data_build_in_progress': True})
             run_stage(stage, command, slot, logs, times)
+            if stage == 'build':
+                record = stages.read_record(out)
+                record['data']['project_link_inputs'] = project_link_inputs()
+                stages.write_record(out, record)
         if changed := stages.dirty(slot):
             sys.exit(f'{slot} has local changes: {", ".join(changed[:5])}')
     except (StageFailed, SystemExit, Exception) as e:

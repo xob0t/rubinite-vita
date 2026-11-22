@@ -101,6 +101,23 @@ class Stages(unittest.TestCase):
         linked.write_text('new', encoding='utf-8')
         self.assertEqual(source.read_text(encoding='utf-8'), 'original')
 
+    def test_translated_project_link_inputs_are_checked(self):
+        project = self.root / 'project'
+        inputs = self.write('project/Assets/link.xml', '<linker/>')
+        expected = snapshot_build.project_link_inputs(project)
+        self.write('project/Assets/picture.png', 'unrelated to the linker')
+        self.assertEqual(snapshot_build.project_link_inputs(project), expected)
+        inputs.write_text('<linker><assembly/></linker>', encoding='utf-8')
+        found = snapshot_build.project_link_inputs(project)
+        self.assertNotEqual(found, expected)
+        self.write('Media/level0', 'fixture')
+        args = argparse.Namespace(data_commit=None, assume_code=[])
+        data = {'commit': 'HEAD', 'project_link_inputs': expected}
+        with patch.object(stages, 'read_record', return_value={'data': data}), patch.object(
+            snapshot_build, 'project_link_inputs', return_value=found
+        ), self.assertRaisesRegex(SystemExit, 'shared translated project differs'):
+            snapshot_build.code_only_check(args, 'HEAD', self.root)
+
     def test_worktree_remove_only_unlinks_the_junction(self):
         import _winapi
 
